@@ -3,9 +3,9 @@ import * as fs from 'node:fs';
 export function readState(file, fileSystem = fs) {
   try {
     const value = JSON.parse(fileSystem.readFileSync(file, 'utf8'));
-    return { dots: value.dots || {}, eventId: value.eventId || 0, runs: value.runs || {}, pending: value.pending || [] };
+    return { mainDotId: value.mainDotId, dots: value.dots || {}, eventId: value.eventId || 0, runs: value.runs || {}, pending: value.pending || [], sent: value.sent || {}, sessions: value.sessions || {} };
   } catch (error) {
-    if (error.code === 'ENOENT') return { dots: {}, eventId: 0, runs: {}, pending: [] };
+    if (error.code === 'ENOENT') return { mainDotId: undefined, dots: {}, eventId: 0, runs: {}, pending: [], sent: {}, sessions: {} };
     throw error;
   }
 }

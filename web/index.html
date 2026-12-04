@@ -16,6 +16,8 @@
   <script src="/app.js" type="module"></script>
 </head>
 <body>
+  <div class="app-shell">
+  <aside class="thread-sidebar">
   <header class="topbar">
     <h1 class="title">crewboss chat</h1>
     <span id="connection" class="connection" data-state="connecting" role="status">
@@ -23,7 +25,11 @@
       <span id="connection-text">Connecting</span>
     </span>
   </header>
-
+  <div class="sidebar-heading"><span>Threads</span><button type="button" id="add-dot" aria-label="Add dot">+</button></div>
+  <nav id="threads" aria-label="Threads"></nav>
+  </aside>
+  <section class="thread-pane" aria-label="Selected thread">
+  <header class="thread-header"><button type="button" id="back" aria-label="Back to threads">‹</button><div class="thread-heading"><strong id="thread-title">Select a thread</strong><span id="thread-subtitle"></span></div></header>
   <div class="chat-stage">
     <main id="messages" aria-live="polite" aria-label="Chat messages"></main>
     <button type="button" id="new-messages" class="new-messages-pill" hidden>
@@ -39,6 +45,7 @@
     <span id="presence-text"></span>
   </div>
 
+  <div id="session-note" class="session-note" hidden>Read-only: reply to an agent to answer it</div>
   <form id="composer" class="composer">
     <div id="suggestions" class="suggestions" role="listbox" aria-label="Mention suggestions" hidden></div>
     <div id="reply" class="reply-chip" hidden>
@@ -58,5 +65,8 @@
       </button>
     </div>
   </form>
+  </section>
+  </div>
+  <div id="dot-sheet" class="sheet-backdrop" hidden><form id="dot-form" class="dot-sheet"><h2>New dot</h2><label for="dot-name">Name</label><input id="dot-name" maxlength="40" required autocomplete="off"><p id="dot-error" role="alert"></p><div class="sheet-actions"><button type="button" id="cancel-dot">Cancel</button><button type="submit">Create</button></div></form></div>
 </body>
 </html>

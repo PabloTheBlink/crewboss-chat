@@ -29,7 +29,7 @@ test('dot polling initializes cursor without importing old history', async () =>
   assert.deepEqual(calls.at(-1), ['duty', 'messages', 'home1', '--limit', '1', '--json']);
 });
 
-test('dot polling skips authored in messages and appends out messages', async () => {
+test('dot polling appends both authored in and out messages to the dot thread', async () => {
   let poll = 0;
   const { bridge, room, settings } = setup(async args => {
     if (args[0] === 'dot') return JSON.stringify([dot]);
@@ -41,14 +41,16 @@ test('dot polling skips authored in messages and appends out messages', async ()
   });
   await bridge.pollDots();
   await bridge.pollDots();
-  assert.equal(room.latest(), 1);
-  assert.equal(room.get(1).author, 'Nova');
-  assert.equal(room.get(1).author_kind, 'dot');
-  assert.equal(room.get(1).kind, 'question');
+  assert.equal(room.latest(), 2);
+  assert.equal(room.get(1).author, 'Guest');
+  assert.equal(room.get(1).thread, 'dot:dot1');
+  assert.equal(room.get(2).author, 'Nova');
+  assert.equal(room.get(2).author_kind, 'dot');
+  assert.equal(room.get(2).kind, 'question');
   assert.equal(readState(settings.statePath).dots.dot1, 7);
 });
 
-test('dot polling displays unauthored in messages from another channel without routing and skips authored in messages', async () => {
+test('dot polling displays unauthored and authored in messages from other channels without routing', async () => {
   const calls = [];
   let poll = 0;
   const { bridge, room, settings } = setup(async args => {
@@ -62,11 +64,12 @@ test('dot polling displays unauthored in messages from another channel without r
   });
   await bridge.pollDots();
   await bridge.pollDots();
-  assert.equal(room.latest(), 1);
+  assert.equal(room.latest(), 2);
   assert.deepEqual(room.get(1), {
-    id: 1, at: '2026-01-01T00:00:00Z', author: 'User', author_kind: 'human',
+    id: 1, at: '2026-01-01T00:00:00Z', thread: 'dot:dot1', author: 'User', author_kind: 'human',
     via: 'other', text: '@Nova external question', kind: undefined,
   });
+  assert.equal(room.get(2).author, 'Guest');
   assert.equal(readState(settings.statePath).dots.dot1, 7);
   assert.deepEqual(calls.at(-1), ['duty', 'messages', 'home1', '--after', '5', '--limit', '100', '--json']);
   assert.equal(calls.filter(args => args[0] === 'dot' && args[1] === 'say').length, 0);
@@ -110,10 +113,11 @@ test('room launch is matched to started event and tracks working presence', asyn
     return '[]';
   }, { detached: args => launched.push(args), now: () => 1000 });
   await bridge.refresh();
-  await bridge.postHuman('Guest', '@dev check');
-  assert.deepEqual(launched[0], ['agent', 'dev', 'check\n\n(Requested by Guest in the group chat.)']);
+  await bridge.postHuman('Guest', '@dev check', 'dot:dot1');
+  assert.deepEqual(launched[0], ['agent', 'dev', 'check\n\n(Requested by Guest in chat.)']);
   await bridge.handleEvent({ id: 1, run_id: 125, direction: 'out', kind: 'started', run_name: 'dev', at: new Date(1000).toISOString(), message: `dev@workspace: ${launched[0][2]}` });
   assert.equal(bridge.state.runs['125'].requestedBy, 'Guest');
+  assert.equal(bridge.state.runs['125'].thread, 'dot:dot1');
   assert.equal(bridge.presence().working[0].name, 'dev #125');
   await bridge.handleEvent({ id: 2, run_id: 125, direction: 'out', kind: 'finished', run_name: 'dev', message: 'ok' });
   assert.equal(bridge.presence().working.length, 0);
@@ -131,13 +135,13 @@ test('human authors are sanitized for room display and dot say', async () => {
   await bridge.refresh();
   const author = `  Guest\n\t${'A'.repeat(90)}\u0000  `;
   const sanitized = `Guest ${'A'.repeat(74)}`;
-  await bridge.postHuman(author, 'Hello');
-  await bridge.postHuman('\n\u0000\t', 'Again');
+  await bridge.postHuman(author, 'Hello', 'dot:dot1');
+  await bridge.postHuman('\n\u0000\t', 'Again', 'dot:dot1');
   assert.equal(room.get(1).author, sanitized);
   assert.equal(room.get(2).author, 'User');
   assert.deepEqual(calls.filter(args => args[0] === 'dot' && args[1] === 'say'), [
-    ['dot', 'say', 'Nova', 'Hello', '--author', sanitized],
-    ['dot', 'say', 'Nova', 'Again', '--author', 'User'],
+    ['dot', 'say', 'Nova', 'Hello', '--author', sanitized, '--json'],
+    ['dot', 'say', 'Nova', 'Again', '--author', 'User', '--json'],
   ]);
 });
 
@@ -179,4 +183,152 @@ test('event follower restarts with backoff and resumes after last event id', asy
   ]);
   assert.deepEqual(delays, [1000]);
   assert.equal(room.latest(), 1);
+});
+
+const scout = { id: 'dot2', name: 'Scout', home_duty_id: 'home2' };
+
+test('event with dot goes to that dot thread; uds notify goes to a session; unknown event goes to General', async () => {
+  const { bridge, room } = setup(async args => args[0] === 'dot' ? JSON.stringify([dot, scout]) : '[]');
+  await bridge.refresh();
+  const at = new Date().toISOString();
+  await bridge.handleEvent({ id: 1, run_id: 1, direction: 'out', kind: 'started', at, run_name: 'dev', dot: { id: scout.id, name: scout.name }, notify: 'duty:home2', message: 'start' });
+  await bridge.handleEvent({ id: 2, run_id: 2, direction: 'out', kind: 'question', at, run_name: 'dev', notify: 'uds:/tmp/agent.sock', message: 'Question?' });
+  await bridge.handleEvent({ id: 3, run_id: 3, direction: 'out', kind: 'blocked', at, run_name: 'dev', message: 'Blocked' });
+  assert.deepEqual(room.all().map(item => item.thread), ['dot:dot2', 'session:uds:/tmp/agent.sock', 'dot:dot1']);
+  assert.equal(bridge.threads().find(item => item.kind === 'session').title, 'Session agent');
+});
+
+test('session threads disappear when their last event is older than 24 hours', async () => {
+  const now = Date.parse('2026-12-04T20:00:00Z');
+  const { bridge } = setup(async args => args[0] === 'dot' ? JSON.stringify([dot]) : '[]', { now: () => now });
+  await bridge.refresh();
+  await bridge.handleEvent({ id: 1, run_id: 1, direction: 'out', kind: 'started', at: '2026-12-03T19:59:59Z', notify: 'claude-older', message: 'start' });
+  assert.equal(bridge.threads().some(item => item.kind === 'session'), false);
+  await bridge.handleEvent({ id: 2, run_id: 2, direction: 'out', kind: 'started', at: '2026-12-04T19:59:59Z', notify: 'claude-newer', message: 'start' });
+  assert.equal(bridge.threads().filter(item => item.kind === 'session').length, 1);
+});
+
+test('room-launched run stays attached to its launching dot thread', async () => {
+  const launched = [];
+  const { bridge, room } = setup(async args => args[0] === 'dot' ? JSON.stringify([dot, scout]) : JSON.stringify([{ name: 'dev' }]),
+    { detached: args => launched.push(args), now: () => 1000 });
+  await bridge.refresh();
+  await bridge.postHuman('Guest', '@dev check', 'dot:dot2');
+  await bridge.handleEvent({ id: 1, run_id: 125, direction: 'out', kind: 'started', run_name: 'dev', at: new Date(1000).toISOString(), notify: 'uds:/tmp/else.sock', message: `dev@workspace: ${launched[0][2]}` });
+  await bridge.handleEvent({ id: 2, run_id: 125, direction: 'out', kind: 'question', run_name: 'dev', message: 'Need input?' });
+  assert.equal(bridge.state.runs['125'].thread, 'dot:dot2');
+  assert.equal(room.get(room.latest()).thread, 'dot:dot2');
+});
+
+test('cross-dot mention sends with author and logs a system line in the source thread', async () => {
+  const calls = [];
+  const { bridge, room } = setup(async args => {
+    calls.push(args);
+    if (args[0] === 'dot' && args[1] === 'list') return JSON.stringify([dot, scout]);
+    if (args[0] === 'personas') return '[]';
+    return JSON.stringify({ id: 42 });
+  });
+  await bridge.refresh();
+  await bridge.postHuman('Guest', '@Scout inspect this', 'dot:dot1');
+  assert.deepEqual(calls.at(-1), ['dot', 'say', 'Scout', 'inspect this', '--author', 'Guest', '--json']);
+  assert.equal(room.get(2).text, 'Sent to Scout');
+  assert.equal(room.get(2).thread, 'dot:dot1');
+  assert.equal(bridge.state.sent.dot2, undefined);
+});
+
+test('dot polling omits own sent inbound by message ID but imports other authored inbound', async () => {
+  let poll = 0;
+  const { bridge, room } = setup(async args => {
+    if (args[0] === 'dot' && args[1] === 'list') return JSON.stringify([dot]);
+    if (args[0] === 'personas') return '[]';
+    if (args[0] === 'dot' && args[1] === 'say') return JSON.stringify({ id: 6 });
+    return JSON.stringify(++poll === 1 ? [{ id: 5 }] : [
+      { id: 6, direction: 'in', author: 'Guest', text: 'Hello' },
+      { id: 7, direction: 'in', author: 'Elsewhere', text: 'Another channel' },
+    ]);
+  });
+  await bridge.pollDots();
+  await bridge.postHuman('Guest', 'Hello', 'dot:dot1');
+  await bridge.pollDots();
+  assert.equal(room.latest(), 2);
+  assert.equal(room.get(2).author, 'Elsewhere');
+});
+
+test('session thread rejects plain text and accepts reply to an agent in that thread', async () => {
+  const calls = [];
+  const { bridge, room } = setup(async args => { calls.push(args); return args[0] === 'dot' ? JSON.stringify([dot]) : '[]'; });
+  await bridge.refresh();
+  await bridge.handleEvent({ id: 1, run_id: 125, direction: 'out', kind: 'question', run_name: 'dev', notify: 'uds:/tmp/sock', at: new Date().toISOString(), message: 'Need input?' });
+  const thread = 'session:uds:/tmp/sock';
+  await assert.rejects(bridge.postHuman('Guest', 'plain', thread), /Read-only/);
+  assert.equal(room.latest(), 1);
+  await bridge.postHuman('Guest', 'Yes', thread, 1);
+  assert.deepEqual(calls.at(-1), ['say', '125', 'Yes']);
+  await bridge.postHuman('Guest', '@dev#125 Continue', thread);
+  assert.deepEqual(calls.at(-1), ['say', '125', 'Continue']);
+  await assert.rejects(bridge.postHuman('Guest', 'wrong thread', 'dot:dot1', 1), /Reply target not found/);
+  await assert.rejects(bridge.postHuman('Guest', '@dev#999 Other run', thread), /Agent is not in this session/);
+});
+
+test('session threads use the address name and latest started task as their title and subtitle', async () => {
+  const { bridge } = setup(async () => '[]');
+  const at = new Date().toISOString();
+  await bridge.handleEvent({ id: 1, run_id: 125, direction: 'out', kind: 'started', run_name: 'dev', notify: 'uds:/run/user/1000/cc-socks/2315674.sock', at, message: 'dev@repo: old task' });
+  await bridge.handleEvent({ id: 2, run_id: 126, direction: 'out', kind: 'started', run_name: 'dev', notify: 'claude-1a2b3c4d', at, message: 'dev@repo: fix the sitemap' });
+  const sessions = bridge.threads().filter(thread => thread.kind === 'session');
+  assert.deepEqual(sessions.map(({ title, subtitle }) => [title, subtitle]), [
+    ['Session 2315674', 'old task'],
+    ['Session 1a2b3c4d', 'fix the sitemap'],
+  ]);
+});
+
+test('session title and task are clipped, with a fallback when no started task exists', async () => {
+  const { bridge } = setup(async () => '[]');
+  const at = new Date().toISOString();
+  await bridge.handleEvent({ id: 1, run_id: 125, direction: 'out', kind: 'started', run_name: 'dev', notify: 'very-long-session-identifier-that-needs-clipping.sock', at, message: `dev@repo: ${'x'.repeat(90)}` });
+  await bridge.handleEvent({ id: 2, run_id: 126, direction: 'out', kind: 'question', run_name: 'dev', notify: 'uds:/tmp/no-task.sock', at, message: 'Need input?' });
+  const sessions = bridge.threads().filter(thread => thread.kind === 'session');
+  const clipped = sessions.find(thread => thread.id.endsWith('very-long-session-identifier-that-needs-clipping.sock'));
+  const fallback = sessions.find(thread => thread.id.endsWith('uds:/tmp/no-task.sock'));
+  assert.equal(clipped.title.length, 24);
+  assert.equal(clipped.subtitle.length, 80);
+  assert.equal(fallback.subtitle, 'Agent session');
+});
+
+test('cross-dot sent message appears through target dot polling', async () => {
+  const { bridge, room } = setup(async args => {
+    if (args[0] === 'dot' && args[1] === 'list') return JSON.stringify([dot, scout]);
+    if (args[0] === 'personas') return '[]';
+    if (args[0] === 'dot' && args[1] === 'say') return JSON.stringify({ id: 42 });
+    if (args[0] === 'duty' && !args.includes('--after')) return JSON.stringify([{ id: 5 }]);
+    if (args[0] === 'duty' && args[2] === 'home2') return JSON.stringify([{ id: 42, direction: 'in', author: 'Guest', text: 'inspect this', at: new Date().toISOString() }]);
+    return '[]';
+  });
+  await bridge.pollDots();
+  await bridge.postHuman('Guest', '@Scout inspect this', 'dot:dot1');
+  await bridge.pollDots();
+  assert.equal(room.get(3).thread, 'dot:dot2');
+  assert.equal(room.get(3).text, 'inspect this');
+  assert.equal(room.get(3).author, 'Guest');
+});
+
+test('General dot choice survives adding another dot and a bridge restart', async () => {
+  let dots = [dot];
+  const cli = async args => args[0] === 'dot' ? JSON.stringify(dots) : '[]';
+  const { bridge, room, settings } = setup(cli);
+  await bridge.refresh();
+  dots = [scout, dot];
+  await bridge.refresh();
+  assert.equal(bridge.mainId(), 'dot:dot1');
+  const restarted = createBridge({ settings, room, cli, detached: () => {} });
+  await restarted.refresh();
+  assert.equal(restarted.mainId(), 'dot:dot1');
+});
+
+test('invalid configured General dot is rejected during refresh', async () => {
+  const cli = async args => args[0] === 'dot' ? JSON.stringify([dot]) : '[]';
+  const { settings, room } = setup(cli);
+  settings.dot = 'Missing';
+  const configured = createBridge({ settings, room, cli, detached: () => {} });
+  await assert.rejects(configured.refresh(), /CREWBOSS_DOT=Missing/);
 });

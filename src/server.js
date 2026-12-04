@@ -54,24 +54,29 @@ export function createChatServer({ settings, room, bridge, fileSystem = fs } = {
       }
       if (req.method === 'GET' && url.pathname === '/api/me') return send(res, 200, { login, name: author });
       if (req.method === 'GET' && url.pathname === '/api/members') return send(res, 200, bridge.members());
+      if (req.method === 'GET' && url.pathname === '/api/threads') return send(res, 200, bridge.threads());
       if (req.method === 'GET' && url.pathname === '/api/messages') {
         const after = Number(url.searchParams.get('after') || 0);
         const limit = Number(url.searchParams.get('limit') || 100);
         if (!Number.isSafeInteger(after) || after < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 2000) return send(res, 400, { error: 'Invalid cursor or limit.' });
-        return send(res, 200, room.after(after, limit));
+        const thread = url.searchParams.get('thread');
+        if (!thread || !bridge.threads().some(item => item.id === thread)) return send(res, 400, { error: 'Invalid thread.' });
+        return send(res, 200, room.after(after, limit, thread, bridge.mainId()).map(message => ({ ...message, thread: message.thread || bridge.mainId() })));
       }
       if (req.method === 'GET' && url.pathname === '/api/stream') {
         const after = Number(url.searchParams.get('after') || 0);
         if (!Number.isSafeInteger(after) || after < 0) return send(res, 400, { error: 'Invalid cursor.' });
         res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
         let last = after;
-        const write = message => { if (message.id > last) { last = message.id; res.write(`data: ${JSON.stringify(message)}\n\n`); } };
+        const write = message => { if (message.id > last) { last = message.id; res.write(`data: ${JSON.stringify({ ...message, thread: message.thread || bridge.mainId() })}\n\n`); } };
         const unsubscribe = room.subscribe(write);
         const unpresence = bridge.onPresence(value => res.write(`event: presence\ndata: ${JSON.stringify(value)}\n\n`));
+        const unthreads = bridge.onThreads(value => res.write(`event: threads\ndata: ${JSON.stringify(value)}\n\n`));
         for (const message of room.after(after, 2000)) write(message);
         res.write(`event: presence\ndata: ${JSON.stringify(bridge.presence())}\n\n`);
+        res.write(`event: threads\ndata: ${JSON.stringify(bridge.threads())}\n\n`);
         const timer = setInterval(() => res.write(': keepalive\n\n'), 25000);
-        res.on('close', () => { clearInterval(timer); unsubscribe(); unpresence(); });
+        res.on('close', () => { clearInterval(timer); unsubscribe(); unpresence(); unthreads(); });
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/messages') {
@@ -79,8 +84,14 @@ export function createChatServer({ settings, room, bridge, fileSystem = fs } = {
         if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.text !== 'string' || !body.text.trim() || body.text.length > 4000)
           return send(res, 400, { error: 'Text must be 1 to 4000 characters.' });
         if (body.reply_to !== undefined && (!Number.isSafeInteger(body.reply_to) || body.reply_to < 1)) return send(res, 400, { error: 'Invalid reply_to.' });
-        const message = await bridge.postHuman(author, body.text, body.reply_to);
+        if (typeof body.thread !== 'string') return send(res, 400, { error: 'Thread is required.' });
+        const message = await bridge.postHuman(author, body.text, body.thread, body.reply_to);
         return send(res, 201, message);
+      }
+      if (req.method === 'POST' && url.pathname === '/api/dots') {
+        const body = await readJson(req);
+        if (!body || typeof body.name !== 'string' || !/^[\p{L}\p{N} _-]{1,40}$/u.test(body.name) || !body.name.trim()) return send(res, 400, { error: 'Name must be 1 to 40 letters, digits, spaces, - or _.' });
+        return send(res, 201, await bridge.addDot(body.name.trim()));
       }
       return send(res, 404, { error: 'Not found.' });
     } catch (error) { send(res, error.status || (error.message === 'Reply target not found.' ? 400 : 500), { error: error.message }); }

@@ -23,7 +23,8 @@ export function createRoom(file, { fileSystem = fs, now = () => new Date().toISO
       for (const listener of listeners) listener(message);
       return message;
     },
-    after(id = 0, limit = 100) { return messages.filter(message => message.id > id).slice(0, limit); },
+    after(id = 0, limit = 100, thread, general) { return messages.filter(message => message.id > id && (!thread || (message.thread || general) === thread)).slice(0, limit); },
+    all() { return [...messages]; },
     get(id) { return messages.find(message => message.id === id); },
     latest() { return messages.at(-1)?.id || 0; },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },

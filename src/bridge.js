@@ -9,8 +9,20 @@ const array = (value, label) => {
   if (!Array.isArray(parsed)) throw new Error(`crewboss ${label} did not return an array.`);
   return parsed;
 };
-
 const humanAuthor = value => String(value ?? '').replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, 80).trim() || 'User';
+const dotThread = dot => `dot:${dot.id}`;
+const sessionThread = notify => `session:${notify}`;
+const sessionTitle = notify => {
+  let segment = String(notify).split(/[\\/]/).at(-1).replace(/\.[^.]*$/, '');
+  segment = segment.replace(/^claude-/, '');
+  return `Session ${segment}`.slice(0, 24);
+};
+const sessionTask = messages => {
+  const started = messages.filter(message => message.kind === 'started').at(-1);
+  const text = String(started?.text || '');
+  const separator = text.indexOf(': ');
+  return (separator < 0 ? '' : text.slice(separator + 2)).replace(/[\r\n\s]+/g, ' ').trim().slice(0, 80) || 'Agent session';
+};
 
 export function finishedText(event, cwd, fileSystem = fs) {
   const status = String(event.message || '');
@@ -30,104 +42,160 @@ export function finishedText(event, cwd, fileSystem = fs) {
 
 export function createBridge({ settings, room, cli = args => runCrewboss(settings, args),
   detached = args => runDetached(settings, args), spawn = nodeSpawn,
-  now = Date.now, sleep, log = console.error,
-  fileSystem = fs } = {}) {
+  now = Date.now, sleep, log = console.error, fileSystem = fs } = {}) {
   const state = readState(settings.statePath, fileSystem);
+  state.sent ||= {};
+  state.sessions ||= {};
   const save = () => writeState(settings.statePath, state, fileSystem);
-  let dots = [], personas = [], forwards = 0, paused = false, stopped = false;
+  let dots = [], personas = [], stopped = false;
   let lastRefresh = 0, pollTimer, follower, backoffTimer, backoffResolve, polling = false;
   const wait = sleep || (ms => new Promise(resolve => { backoffResolve = resolve; backoffTimer = setTimeout(resolve, ms); }));
   const thinking = new Map();
-  const presenceListeners = new Set();
-  const presence = () => ({ thinking: [...thinking.values()].map(item => ({ name: item.name, id: item.id })), working: Object.entries(state.runs).filter(([, run]) => run.working).map(([id, run]) => ({ run_id: Number(id), name: `${run.persona} #${id}` })) });
-  const emitPresence = () => { const value = presence(); for (const listener of presenceListeners) listener(value); };
+  const presenceListeners = new Set(), threadListeners = new Set();
+  let lastThreads = '';
+  const mainDot = () => resolveDefaultDot(dots, settings.dot).dot || dots.find(dot => dot.id === state.mainDotId) || dots[0];
+  const mainId = () => mainDot() ? dotThread(mainDot()) : null;
+  const normalizedThread = message => message.thread || mainId();
+  const presence = () => ({
+    thinking: [...thinking.values()].map(item => ({ name: item.name, id: item.id, thread: item.thread })),
+    working: Object.entries(state.runs).filter(([, run]) => run.working).map(([id, run]) => ({ run_id: Number(id), name: `${run.persona} #${id}`, thread: run.thread || mainId() })),
+  });
+  const threads = () => {
+    const all = room.all();
+    const latest = new Map();
+    for (const message of all) latest.set(normalizedThread(message), message);
+    const value = dots.map(dot => {
+      const id = dotThread(dot), message = latest.get(id);
+      return { id, kind: 'dot', title: dot.id === mainDot()?.id ? 'General' : dot.name,
+        subtitle: dot.id === mainDot()?.id ? dot.name : '', main: dot.id === mainDot()?.id,
+        status: dot.status ?? null, status_at: dot.status_at ?? null,
+        last_message: message ? { id: message.id, at: message.at, author: message.author, text: String(message.text || '').slice(0, 120) } : null,
+        thinking: thinking.has(dot.id), working_runs: Object.values(state.runs).filter(run => run.working && (run.thread || mainId()) === id).length };
+    });
+    for (const [notify, at] of Object.entries(state.sessions)) {
+      if (now() - Date.parse(at) > 86400000) continue;
+      const id = sessionThread(notify), message = latest.get(id);
+      value.push({ id, kind: 'session', title: sessionTitle(notify), subtitle: sessionTask(all.filter(item => normalizedThread(item) === id)), main: false,
+        status: null, status_at: null,
+        last_message: message ? { id: message.id, at: message.at, author: message.author, text: String(message.text || '').slice(0, 120) } : null,
+        thinking: false, working_runs: Object.values(state.runs).filter(run => run.working && (run.thread || mainId()) === id).length });
+    }
+    value.sort((a, b) => Number(b.main) - Number(a.main) || Math.max(Date.parse(b.last_message?.at) || 0, Date.parse(b.status_at) || 0) - Math.max(Date.parse(a.last_message?.at) || 0, Date.parse(a.status_at) || 0));
+    return value;
+  };
+  const emitThreads = () => {
+    const value = threads(), serialized = JSON.stringify(value);
+    if (serialized === lastThreads) return;
+    lastThreads = serialized;
+    for (const listener of threadListeners) listener(value);
+  };
+  const emitPresence = () => { const value = presence(); for (const listener of presenceListeners) listener(value); emitThreads(); };
+  room.subscribe(emitThreads);
   const expireThinking = () => {
     let changed = false;
     for (const [id, value] of thinking) if (value.until <= now()) { thinking.delete(id); changed = true; }
     if (changed) emitPresence();
   };
+  const refresh = async () => {
+    dots = array(await cli(['dot', 'list', '--json']), 'dot list');
+    if (settings.dot && !resolveDefaultDot(dots, settings.dot).dot) throw new Error(resolveDefaultDot(dots, settings.dot).reason);
+    personas = array(await cli(['personas', 'list', '--json']), 'personas list');
+    if (mainDot()?.id !== state.mainDotId) { state.mainDotId = mainDot()?.id; save(); }
+    lastRefresh = now();
+    emitThreads();
+  };
   const route = async (message, reply) => {
-    const plan = routeMessage({ message, reply, dots, personas, defaultDot: resolveDefaultDot(dots, settings.dot), forwards, paused });
-    forwards = plan.forwards; paused = plan.paused;
-    if (plan.system) room.append({ author: 'Chat', author_kind: 'system', text: plan.system });
+    const thread = normalizedThread(message);
+    const threadDot = dots.find(dot => dotThread(dot) === thread);
+    const plan = routeMessage({ message, reply, dots, personas, threadDot, session: thread?.startsWith('session:') });
+    if (plan.error) throw Object.assign(new Error(plan.error), { status: 400 });
     for (const action of plan.actions) {
       try {
         if (action.type === 'dot') {
-          await cli(['dot', 'say', action.dot.name, action.text, '--author', humanAuthor(message.author)]);
-          thinking.set(action.dot.id, { id: action.dot.id, name: action.dot.name, until: now() + 600000 });
+          const result = await cli(['dot', 'say', action.dot.name, action.text, '--author', humanAuthor(message.author), '--json']);
+          try {
+            const sent = JSON.parse(result);
+            if (Number.isInteger(sent.id) && !action.crossThread) (state.sent[action.dot.id] ||= []).push(sent.id);
+            save();
+          } catch { /* Older fake runners may not return a message ID. */ }
+          thinking.set(action.dot.id, { id: action.dot.id, name: action.dot.name, thread: dotThread(action.dot), until: now() + 600000 });
           emitPresence();
+          if (action.crossThread) room.append({ thread, author: 'Chat', author_kind: 'system', text: `Sent to ${action.dot.name}` });
         } else if (action.type === 'run') await cli(['say', String(action.runId), action.text]);
         else {
-          state.pending.push({ persona: action.persona, task: action.task, at: now(), requestedBy: action.requestedBy });
+          state.pending.push({ persona: action.persona, task: action.task, at: now(), requestedBy: action.requestedBy, thread });
           save();
           detached(['agent', action.persona, action.task]);
-          room.append({ author: 'Chat', author_kind: 'system', text: `Launched ${action.persona}` });
+          room.append({ thread, author: 'Chat', author_kind: 'system', text: `Launched ${action.persona}` });
         }
       } catch (error) {
-        room.append({ author: 'Chat', author_kind: 'system', text: `Could not send to ${action.type === 'dot' ? action.dot.name : action.type === 'run' ? `run #${action.runId}` : action.persona}: ${error.message}` });
+        room.append({ thread, author: 'Chat', author_kind: 'system', text: `Could not send to ${action.type === 'dot' ? action.dot.name : action.type === 'run' ? `run #${action.runId}` : action.persona}: ${error.message}` });
       }
     }
-  };
-  const refresh = async () => {
-    dots = array(await cli(['dot', 'list', '--json']), 'dot list');
-    personas = array(await cli(['personas', 'list', '--json']), 'personas list');
-    lastRefresh = now();
-    emitPresence();
   };
   const pollDots = async () => {
     if (polling) return;
     polling = true;
     try {
-    if (!lastRefresh || now() - lastRefresh >= 60000) await refresh();
-    expireThinking();
-    for (const dot of dots) {
-      if (!dot.home_duty_id) continue;
-      const first = state.dots[dot.id] === undefined;
-      const args = ['duty', 'messages', dot.home_duty_id];
-      if (!first) args.push('--after', String(state.dots[dot.id]));
-      args.push('--limit', first ? '1' : '100', '--json');
-      const messages = array(await cli(args), 'duty messages');
-      if (first) {
-        state.dots[dot.id] = Math.max(0, ...messages.map(item => Number(item.id) || 0));
-        save();
-        continue;
-      }
-      for (const item of messages) {
-        if (Number(item.id) <= state.dots[dot.id]) continue;
-        if (item.direction === 'out') {
-          const message = room.append({ at: item.at, author: dot.name, author_kind: 'dot', text: String(item.text || ''), kind: item.kind });
-          if (thinking.delete(dot.id)) emitPresence();
-          await route(message);
-        } else if (item.direction === 'in' && item.author == null) {
-          room.append({ at: item.at, author: 'User', author_kind: 'human', via: 'other', text: String(item.text || ''), kind: item.kind });
+      if (!lastRefresh || now() - lastRefresh >= 60000) await refresh();
+      expireThinking();
+      for (const dot of dots) {
+        if (!dot.home_duty_id) continue;
+        const first = state.dots[dot.id] === undefined;
+        const args = ['duty', 'messages', dot.home_duty_id];
+        if (!first) args.push('--after', String(state.dots[dot.id]));
+        args.push('--limit', first ? '1' : '100', '--json');
+        const messages = array(await cli(args), 'duty messages');
+        if (first) {
+          state.dots[dot.id] = Math.max(0, ...messages.map(item => Number(item.id) || 0));
+          state.sent[dot.id] = (state.sent[dot.id] || []).filter(id => id > state.dots[dot.id]);
+          save();
+          continue;
         }
-        state.dots[dot.id] = Number(item.id);
-        save();
+        for (const item of messages) {
+          if (Number(item.id) <= state.dots[dot.id]) continue;
+          if (item.direction === 'out') {
+            room.append({ thread: dotThread(dot), at: item.at, author: dot.name, author_kind: 'dot', text: String(item.text || ''), kind: item.kind });
+            if (thinking.delete(dot.id)) emitPresence();
+          } else if (item.direction === 'in') {
+            const sent = state.sent[dot.id] || [];
+            if (sent.includes(Number(item.id))) state.sent[dot.id] = sent.filter(id => id !== Number(item.id));
+            else room.append({ thread: dotThread(dot), at: item.at, author: item.author == null ? 'User' : humanAuthor(item.author),
+              author_kind: 'human', ...(item.author == null ? { via: 'other' } : {}), text: String(item.text || ''), kind: item.kind });
+          }
+          state.dots[dot.id] = Number(item.id);
+          save();
+        }
       }
-    }
     } finally { polling = false; }
   };
   const handleEvent = async event => {
     if (!event || !Number.isInteger(event.id) || event.id <= state.eventId) return;
+    if (event.direction === 'out' && typeof event.notify === 'string' && !event.notify.startsWith('duty:'))
+      state.sessions[event.notify] = event.at || new Date(now()).toISOString();
     if (event.direction !== 'out' || !Number.isInteger(event.run_id) || !['started', 'question', 'blocked', 'finished'].includes(event.kind)) {
-      state.eventId = event.id; save(); return;
+      state.eventId = event.id; save(); emitThreads(); return;
     }
     const id = String(event.run_id);
     const persona = event.run_name || state.runs[id]?.persona || 'agent';
+    let pending;
     if (event.kind === 'started') {
       const time = Date.parse(event.at) || now();
       const index = state.pending.findIndex(item => item.persona.toLowerCase() === persona.toLowerCase() &&
         time >= item.at - 5000 && time <= item.at + 600000 && event.message?.endsWith(item.task));
-      const pending = index >= 0 ? state.pending.splice(index, 1)[0] : undefined;
-      state.runs[id] = { persona, working: true, started: event.at, requestedBy: pending?.requestedBy };
-      save(); emitPresence();
-    } else if (event.kind === 'finished') {
-      state.runs[id] = { ...(state.runs[id] || { persona }), working: false };
-      save(); emitPresence();
+      pending = index >= 0 ? state.pending.splice(index, 1)[0] : undefined;
     }
+    const notify = typeof event.notify === 'string' ? event.notify : null;
+    const thread = state.runs[id]?.thread || pending?.thread ||
+      (event.dot?.id ? `dot:${event.dot.id}` : null) ||
+      (notify && !notify.startsWith('duty:') ? sessionThread(notify) : mainId());
+    if (thread?.startsWith('session:')) state.sessions[thread.slice(8)] = event.at || new Date(now()).toISOString();
+    if (event.kind === 'started') state.runs[id] = { persona, working: true, started: event.at, requestedBy: pending?.requestedBy, thread };
+    else if (event.kind === 'finished') state.runs[id] = { ...(state.runs[id] || { persona }), working: false, thread };
+    else if (!state.runs[id]) state.runs[id] = { persona, working: false, thread };
+    save(); emitPresence();
     const text = event.kind === 'finished' ? finishedText(event, settings.cwd, fileSystem) : String(event.message || '');
-    const message = room.append({ at: event.at, author: `${persona} #${id}`, author_kind: 'agent', run_id: Number(id), text, kind: event.kind });
-    if (event.kind !== 'started') await route(message);
+    room.append({ thread, at: event.at, author: `${persona} #${id}`, author_kind: 'agent', run_id: Number(id), text, kind: event.kind });
     state.eventId = event.id;
     save();
   };
@@ -170,13 +238,26 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
   };
   return {
     start, stop() { stopped = true; clearInterval(pollTimer); clearTimeout(backoffTimer); backoffResolve?.(); follower?.kill(); },
-    refresh, pollDots, handleEvent, watchEvents, presence,
+    refresh, pollDots, handleEvent, watchEvents, presence, threads, mainId,
     onPresence(listener) { presenceListeners.add(listener); return () => presenceListeners.delete(listener); },
-    members() { expireThinking(); return { dots, personas, runs: Object.entries(state.runs).slice(-50).map(([id, run]) => ({ run_id: Number(id), name: `${run.persona} #${id}`, working: Boolean(run.working) })), ...presence() }; },
-    async postHuman(author, text, replyTo) {
+    onThreads(listener) { threadListeners.add(listener); return () => threadListeners.delete(listener); },
+    members() { expireThinking(); return { dots, personas, runs: Object.entries(state.runs).slice(-50).map(([id, run]) => ({ run_id: Number(id), name: `${run.persona} #${id}`, working: Boolean(run.working), thread: run.thread || mainId() })), ...presence() }; },
+    async addDot(name) {
+      const dot = JSON.parse(await cli(['dot', 'add', name, '--json']));
+      await refresh();
+      if (!dots.some(item => item.id === dot.id)) { dots.push(dot); emitThreads(); }
+      return threads().find(item => item.id === dotThread(dot));
+    },
+    async postHuman(author, text, thread, replyTo) {
+      if (!threads().some(item => item.id === thread)) throw Object.assign(new Error('Thread not found.'), { status: 400 });
       const reply = replyTo ? room.get(replyTo) : undefined;
-      if (replyTo && !reply) throw new Error('Reply target not found.');
-      const message = room.append({ author: humanAuthor(author), author_kind: 'human', text, ...(replyTo ? { reply_to: replyTo } : {}) });
+      if (replyTo && (!reply || normalizedThread(reply) !== thread)) throw Object.assign(new Error('Reply target not found in this thread.'), { status: 400 });
+      const plan = routeMessage({ message: { author: humanAuthor(author), author_kind: 'human', text }, reply, dots, personas,
+        threadDot: dots.find(dot => dotThread(dot) === thread), session: thread.startsWith('session:') });
+      if (plan.error) throw Object.assign(new Error(plan.error), { status: 400 });
+      if (thread.startsWith('session:') && plan.actions.some(action => action.type !== 'run' || state.runs[action.runId]?.thread !== thread))
+        throw Object.assign(new Error('Agent is not in this session.'), { status: 400 });
+      const message = room.append({ thread, author: humanAuthor(author), author_kind: 'human', text, ...(replyTo ? { reply_to: replyTo } : {}) });
       await route(message, reply);
       return message;
     },

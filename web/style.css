@@ -738,3 +738,39 @@ textarea#text:focus {
     padding: 0.5rem 0.9rem;
   }
 }
+
+/* Thread navigation */
+.app-shell { display: flex; flex: 1 1 auto; min-height: 0; width: 100%; }
+.thread-sidebar, .thread-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.thread-sidebar { width: 100%; background: var(--surface); }
+.thread-pane { flex: 1 1 auto; }
+.sidebar-heading { display: flex; justify-content: space-between; align-items: center; padding: 0.8rem 1rem 0.35rem; font-weight: 700; color: var(--muted); }
+.sidebar-heading button { width: 36px; height: 36px; border: 0; border-radius: 50%; background: var(--surface-subtle); color: var(--accent); font-size: 1.5rem; line-height: 1; }
+#threads { overflow-y: auto; flex: 1; }
+.thread-item { display: flex; align-items: center; width: 100%; gap: 0.75rem; min-height: 76px; padding: 0.7rem 1rem; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: var(--surface); }
+.thread-item:hover, .thread-item.active { background: var(--surface-subtle); }
+.thread-avatar { flex: 0 0 44px; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--dot-bg); color: var(--dot); font-size: 1.1rem; font-weight: 700; }
+.thread-item.session .thread-avatar { background: var(--agent-bg); color: var(--agent); }
+.thread-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.1rem; }
+.thread-copy strong, .thread-preview { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.thread-preview { font-size: 0.83rem; color: var(--muted); }
+.thread-activity { color: var(--dot); font-size: 0.75rem; }
+.thread-trailing { display: flex; flex-direction: column; align-items: flex-end; gap: 0.4rem; align-self: stretch; color: var(--muted); font-size: 0.7rem; white-space: nowrap; }
+.unread-badge { min-width: 20px; height: 20px; padding: 0 5px; border-radius: 12px; background: var(--accent); color: white; text-align: center; line-height: 20px; font-size: 0.72rem; font-weight: 700; }
+.thread-header { display: flex; align-items: center; gap: 0.55rem; min-height: calc(56px + env(safe-area-inset-top)); padding: max(0.5rem, env(safe-area-inset-top)) 1rem 0.5rem; background: var(--surface); border-bottom: 1px solid var(--line); }
+.thread-heading { display: flex; flex-direction: column; min-width: 0; }
+.thread-heading strong, .thread-heading span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-heading span { font-size: 0.78rem; color: var(--muted); }
+#back { border: 0; background: transparent; font-size: 2rem; line-height: 1; padding: 0 0.25rem; }
+.session-note { flex: 0 0 auto; padding: 0.4rem 1rem; text-align: center; color: var(--muted); font-size: 0.8rem; background: var(--surface-subtle); }
+.sheet-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-end; justify-content: center; background: rgba(0,0,0,.4); }
+.dot-sheet { width: 100%; max-width: 420px; padding: 1rem 1rem max(1rem,env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; background: var(--surface); }
+.dot-sheet h2 { margin: 0 0 0.75rem; font-size: 1.1rem; }
+.dot-sheet label { display: block; margin-bottom: 0.35rem; }
+.dot-sheet input { width: 100%; min-height: 44px; padding: 0.5rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
+.dot-sheet p { color: var(--status-err); min-height: 1.2em; font-size: 0.8rem; }
+.sheet-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.sheet-actions button { min-height: 40px; padding: 0.35rem 0.9rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-subtle); }
+.sheet-actions button[type=submit] { background: var(--accent); color: white; border-color: var(--accent); }
+@media (max-width: 899px) { body:not(.thread-open) .thread-pane { display: none; } body.thread-open .thread-sidebar { display: none; } }
+@media (min-width: 900px) { .thread-sidebar { width: 320px; flex: 0 0 320px; border-right: 1px solid var(--line); } #back { display: none; } .thread-header { padding-top: 0.5rem; min-height: 56px; } }

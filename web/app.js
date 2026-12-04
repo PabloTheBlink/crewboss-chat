@@ -1,4 +1,8 @@
 const list = document.querySelector('#messages');
+const threadList = document.querySelector('#threads');
+const title = document.querySelector('#thread-title');
+const subtitle = document.querySelector('#thread-subtitle');
+const sessionNote = document.querySelector('#session-note');
 const form = document.querySelector('#composer');
 const input = document.querySelector('#text');
 const sendBtn = document.querySelector('#send');
@@ -16,8 +20,16 @@ const GROUP_WINDOW_MS = 5 * 60 * 1000;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const messageMap = new Map();
+let threads = [];
+let activeThread = null;
+let switchToken = 0;
+const unread = new Map();
+const readCache = new Map();
+function readId(id) { if (readCache.has(id)) return readCache.get(id); try { return Number(localStorage.getItem(`crewboss-chat:read:${me.login}:${id}`)) || 0; } catch { return 0; } }
+function markRead(id, value) { if (!id) return; const next = Math.max(readId(id), value || 0); if (next === readId(id) && !unread.get(id)) return; unread.set(id, 0); readCache.set(id, next); try { localStorage.setItem(`crewboss-chat:read:${me.login}:${id}`, String(next)); } catch { /* Storage may be disabled. */ } renderThreads(); }
 let me = { login: '', name: '' };
 let lastId = 0;
+let lastVisibleId = 0;
 let lastRendered = null;
 let replyTo;
 let members = { dots: [], personas: [], runs: [] };
@@ -51,6 +63,7 @@ function scrollToBottom(smooth = false) {
   }
   unreadCount = 0;
   newMessagesBtn.hidden = true;
+  markRead(activeThread, lastVisibleId);
 }
 
 function createReplyIcon() {
@@ -119,8 +132,9 @@ function attachClampToggle(body, footer) {
 const clampCheckers = [];
 
 function render(message) {
-  if (messageMap.has(message.id)) return;
+  if (messageMap.has(message.id) || (message.thread || threads.find(item => item.main)?.id) !== activeThread) return;
   messageMap.set(message.id, message);
+  lastVisibleId = Math.max(lastVisibleId, message.id);
   lastId = Math.max(lastId, message.id);
 
   const wasNearBottom = isNearBottom();
@@ -228,6 +242,7 @@ function render(message) {
     replyBtn.title = 'Reply';
     replyBtn.append(createReplyIcon());
     replyBtn.addEventListener('click', () => selectReply(message));
+    replyBtn.hidden = threads.find(item => item.id === activeThread)?.kind === 'session' && message.author_kind !== 'agent';
 
     if (isOwn) {
       row.append(replyBtn, col);
@@ -242,6 +257,7 @@ function render(message) {
 
   if (wasNearBottom || isOwn) {
     scrollToBottom(false);
+    markRead(activeThread, message.id);
   } else if (historyLoaded) {
     unreadCount += 1;
     newMessagesText.textContent = unreadCount === 1 ? 'New message' : `${unreadCount} new messages`;
@@ -253,12 +269,14 @@ function selectReply(message) {
   replyTo = message.id;
   replyLabel.textContent = `Replying to ${message.author}: ${message.text.slice(0, 100)}`;
   replyBox.hidden = false;
+  updateComposer();
   input.focus();
 }
 
 document.querySelector('#cancel-reply').addEventListener('click', () => {
   replyTo = undefined;
   replyBox.hidden = true;
+  updateComposer();
 });
 
 newMessagesBtn.addEventListener('click', () => scrollToBottom(true));
@@ -267,6 +285,7 @@ list.addEventListener('scroll', () => {
   if (isNearBottom() && !newMessagesBtn.hidden) {
     unreadCount = 0;
     newMessagesBtn.hidden = true;
+    markRead(activeThread, lastVisibleId);
   }
 }, { passive: true });
 
@@ -274,7 +293,7 @@ function resizeInput() {
   input.style.height = 'auto';
   const maxHeight = 124;
   input.style.height = `${Math.min(input.scrollHeight, maxHeight)}px`;
-  sendBtn.disabled = !input.value.trim();
+  sendBtn.disabled = input.disabled || !input.value.trim();
 }
 
 async function send(text, target = replyTo) {
@@ -284,8 +303,9 @@ async function send(text, target = replyTo) {
     const message = await json('/api/messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, ...(target ? { reply_to: target } : {}) }),
+      body: JSON.stringify({ thread: activeThread, text, ...(target ? { reply_to: target } : {}) }),
     });
+    lastId = Math.max(lastId, message.id);
     render(message);
     if (target === replyTo) {
       input.value = '';
@@ -293,6 +313,7 @@ async function send(text, target = replyTo) {
       replyTo = undefined;
       replyBox.hidden = true;
       suggestions.hidden = true;
+      updateComposer();
     }
   } catch (error) {
     setConnection('error', error.message);
@@ -350,7 +371,7 @@ function updateActiveSuggestion(items) {
 
 function autocomplete() {
   const before = input.value.slice(0, input.selectionStart);
-  const match = /(?:^|\s)@([\w-]*)$/.exec(before);
+  const match = /(?:^|\s)@([\p{L}\p{N}_ -]*)$/u.exec(before);
   suggestions.replaceChildren();
   activeSuggestionIndex = -1;
   if (!match) {
@@ -408,8 +429,8 @@ input.addEventListener('input', () => {
 
 function showPresence(value) {
   const names = [
-    ...(value.thinking || []).map(item => `${item.name} is thinking…`),
-    ...(value.working || []).map(item => `${item.name} working…`),
+    ...(value.thinking || []).filter(item => item.thread === activeThread).map(item => `${item.name} is thinking…`),
+    ...(value.working || []).filter(item => item.thread === activeThread).map(item => `${item.name} working…`),
   ];
   if (names.length === 0) {
     presenceText.textContent = '';
@@ -427,8 +448,15 @@ function connect() {
     retry = 1000;
     setConnection('connected', 'Connected');
   };
-  source.onmessage = event => render(JSON.parse(event.data));
+  source.onmessage = event => {
+    const message = JSON.parse(event.data);
+    lastId = Math.max(lastId, message.id);
+    const thread = message.thread || threads.find(item => item.main)?.id;
+    if (thread === activeThread) render(message);
+    else if (message.id > readId(thread)) { unread.set(thread, (unread.get(thread) || 0) + 1); renderThreads(); }
+  };
   source.addEventListener('presence', event => showPresence(JSON.parse(event.data)));
+  source.addEventListener('threads', event => { threads = JSON.parse(event.data); renderThreads(); updateHeader(); });
   source.onerror = () => {
     source.close();
     setConnection('connecting', 'Reconnecting');
@@ -461,30 +489,104 @@ window.addEventListener('resize', () => {
   for (const check of clampCheckers) check();
 });
 
+function formatListTime(at) {
+  if (!at) return '';
+  const date = new Date(at);
+  return date.toDateString() === new Date().toDateString() ? formatTime(at) : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+function renderThreads() {
+  threadList.replaceChildren();
+  for (const thread of threads) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = `thread-item ${thread.kind}${thread.id === activeThread ? ' active' : ''}`;
+    const avatar = document.createElement('span'); avatar.className = 'thread-avatar'; avatar.textContent = thread.title.slice(0, 1);
+    const copy = document.createElement('span'); copy.className = 'thread-copy';
+    const name = document.createElement('strong'); name.textContent = thread.title;
+    const preview = document.createElement('span'); preview.className = 'thread-preview';
+    const previewText = thread.status || thread.last_message?.text || 'No messages yet';
+    preview.textContent = thread.main ? `${thread.subtitle} · ${previewText}` : previewText;
+    copy.append(name, preview);
+    if (thread.thinking || thread.working_runs) {
+      const activity = document.createElement('span'); activity.className = 'thread-activity';
+      activity.textContent = [thread.thinking ? 'thinking…' : '', thread.working_runs ? `${thread.working_runs} agent${thread.working_runs === 1 ? '' : 's'} working` : ''].filter(Boolean).join(' · ');
+      copy.append(activity);
+    }
+    const trailing = document.createElement('span'); trailing.className = 'thread-trailing';
+    const time = document.createElement('time'); time.textContent = formatListTime(thread.last_message?.at || thread.status_at);
+    trailing.append(time);
+    const count = unread.get(thread.id) || (thread.last_message?.id > readId(thread.id) ? 1 : 0);
+    if (count && thread.id !== activeThread) {
+      const badge = document.createElement('span'); badge.className = 'unread-badge'; badge.textContent = count > 99 ? '99+' : String(count);
+      trailing.append(badge);
+    }
+    button.append(avatar, copy, trailing);
+    button.addEventListener('click', () => { location.hash = `#/t/${encodeURIComponent(thread.id)}`; });
+    threadList.append(button);
+  }
+}
+function updateComposer() {
+  const selected = threads.find(item => item.id === activeThread);
+  const locked = !selected || (selected.kind === 'session' && !replyTo);
+  input.disabled = locked;
+  input.placeholder = selected?.kind === 'session' && !replyTo ? 'Reply to an agent to answer' : 'Message… Use @ to mention';
+  sessionNote.hidden = selected?.kind !== 'session';
+  resizeInput();
+}
+function updateHeader() {
+  const selected = threads.find(item => item.id === activeThread);
+  title.textContent = selected?.title || 'Select a thread';
+  subtitle.textContent = selected?.main ? [selected.subtitle, selected.status].filter(Boolean).join(' · ') : selected?.status || selected?.subtitle || '';
+  updateComposer();
+}
+async function openFromHash() {
+  const match = /^#\/t\/(.+)$/.exec(location.hash);
+  let id;
+  try { id = match ? decodeURIComponent(match[1]) : null; } catch { id = null; }
+  if (!id && matchMedia('(min-width: 900px)').matches) id = threads.find(item => item.main)?.id;
+  if (id && !threads.some(item => item.id === id)) id = null;
+  if (id === activeThread) return;
+  activeThread = id;
+  document.body.classList.toggle('thread-open', Boolean(id));
+  messageMap.clear(); list.replaceChildren(); clampCheckers.length = 0; lastRendered = null; lastVisibleId = 0; historyLoaded = false;
+  replyTo = undefined; replyBox.hidden = true; suggestions.hidden = true; unreadCount = 0;
+  updateHeader(); renderThreads();
+  if (!id) return;
+  const token = ++switchToken;
+  try {
+    const history = await json(`/api/messages?thread=${encodeURIComponent(id)}&after=0&limit=2000`);
+    if (token !== switchToken || activeThread !== id) return;
+    history.forEach(render); historyLoaded = true;
+    scrollToBottom(false); requestAnimationFrame(() => scrollToBottom(false));
+    markRead(id, history.at(-1)?.id || threads.find(item => item.id === id)?.last_message?.id || 0);
+    showPresence(members);
+  } catch (error) { setConnection('error', error.message); }
+}
+window.addEventListener('hashchange', openFromHash);
+document.querySelector('#back').addEventListener('click', () => { history.replaceState(null, '', location.pathname + location.search); openFromHash(); });
+const sheet = document.querySelector('#dot-sheet');
+document.querySelector('#add-dot').addEventListener('click', () => { sheet.hidden = false; document.querySelector('#dot-name').focus(); });
+document.querySelector('#cancel-dot').addEventListener('click', () => { sheet.hidden = true; });
+sheet.addEventListener('click', event => { if (event.target === sheet) sheet.hidden = true; });
+document.querySelector('#dot-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const name = document.querySelector('#dot-name').value.trim();
+  try {
+    const thread = await json('/api/dots', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+    sheet.hidden = true; document.querySelector('#dot-name').value = '';
+    if (!threads.some(item => item.id === thread.id)) threads.push(thread); renderThreads(); location.hash = `#/t/${encodeURIComponent(thread.id)}`;
+  } catch (error) { document.querySelector('#dot-error').textContent = error.message; }
+});
 resizeInput();
 
 try {
-  const [meData, history, available] = await Promise.all([
-    json('/api/me'),
-    json('/api/messages?after=0&limit=2000'),
-    json('/api/members'),
+  const [meData, available, initialThreads] = await Promise.all([
+    json('/api/me'), json('/api/members'), json('/api/threads'),
   ]);
-  me = meData;
-  members = available;
-  showPresence(available);
-  history.forEach(render);
-  historyLoaded = true;
-  scrollToBottom(false);
-  requestAnimationFrame(() => scrollToBottom(false));
+  me = meData; members = available; threads = initialThreads;
+  renderThreads(); await openFromHash(); showPresence(available);
+  lastId = 0; // Replay all retained messages so other threads cannot miss activity during initial loading.
   connect();
   setInterval(async () => {
-    try {
-      members = await json('/api/members');
-      showPresence(members);
-    } catch {
-      /* SSE reconnects separately */
-    }
+    try { members = await json('/api/members'); showPresence(members); } catch { /* SSE reconnects separately */ }
   }, 60000);
-} catch (error) {
-  setConnection('error', error.message);
-}
+} catch (error) { setConnection('error', error.message); }

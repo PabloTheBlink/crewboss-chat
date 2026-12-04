@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- Add isolated dot threads with General as the main dot, plus recent read-only interactive session threads.
+- Route messages and agent runs within their thread; add dot creation and per-thread unread markers.
+- Expose thread metadata, filtered messages, and thread updates over the HTTP API and SSE.
+- Keep older room log entries in General and remove bot mention forwarding.
+
 ## 0.2.1
 
 - iOS: the page no longer jumps up when the keyboard opens; the composer stays right above it.
