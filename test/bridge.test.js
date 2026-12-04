@@ -29,6 +29,50 @@ test('dot polling initializes cursor without importing old history', async () =>
   assert.deepEqual(calls.at(-1), ['duty', 'messages', 'home1', '--limit', '1', '--json']);
 });
 
+test('empty dot history polls without --after 0 and imports the first message', async () => {
+  const calls = [];
+  let messageAvailable = false;
+  const { bridge, room, settings } = setup(async args => {
+    calls.push(args);
+    if (args[0] === 'dot') return JSON.stringify([dot]);
+    if (args[0] === 'personas') return '[]';
+    return JSON.stringify(messageAvailable ? [{ id: 1, direction: 'out', text: 'first' }] : []);
+  });
+  await bridge.pollDots();
+  assert.equal(readState(settings.statePath).dots.dot1, 0);
+  messageAvailable = true;
+  await bridge.pollDots();
+  assert.equal(room.latest(), 1);
+  assert.equal(room.get(1).text, 'first');
+  assert.deepEqual(calls.at(-1), ['duty', 'messages', 'home1', '--limit', '100', '--json']);
+  assert.equal(calls.some(args => args.includes('--after') && args[args.indexOf('--after') + 1] === '0'), false);
+});
+
+test('a failed dot is logged and does not stop another dot or bridge startup', async () => {
+  const other = { id: 'dot2', name: 'Scout', home_duty_id: 'home2' };
+  const logs = [];
+  let startupPoll = false;
+  const { bridge, room } = setup(async args => {
+    if (args[0] === 'dot') return JSON.stringify([dot, other]);
+    if (args[0] === 'personas') return '[]';
+    if (args[2] === 'home1' && startupPoll) throw new Error('CLI unavailable');
+    if (args[2] === 'home2' && startupPoll) return JSON.stringify([{ id: 1, direction: 'out', text: 'still works' }]);
+    return '[]';
+  }, { log: message => logs.push(message), spawn: () => {
+    const stream = { on() {} };
+    const child = { stdout: stream, stderr: stream,
+      once: (event, callback) => { if (event === 'close') queueMicrotask(callback); return child; }, kill() {} };
+    return child;
+  } });
+  await bridge.pollDots();
+  startupPoll = true;
+  await bridge.start();
+  assert.equal(room.latest(), 1);
+  assert.equal(room.get(1).text, 'still works');
+  assert.deepEqual(logs, ['Chat dots: Nova: CLI unavailable']);
+  bridge.stop();
+});
+
 test('dot polling appends both authored in and out messages to the dot thread', async () => {
   let poll = 0;
   const { bridge, room, settings } = setup(async args => {

@@ -141,30 +141,35 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
       expireThinking();
       for (const dot of dots) {
         if (!dot.home_duty_id) continue;
-        const first = state.dots[dot.id] === undefined;
-        const args = ['duty', 'messages', dot.home_duty_id];
-        if (!first) args.push('--after', String(state.dots[dot.id]));
-        args.push('--limit', first ? '1' : '100', '--json');
-        const messages = array(await cli(args), 'duty messages');
-        if (first) {
-          state.dots[dot.id] = Math.max(0, ...messages.map(item => Number(item.id) || 0));
-          state.sent[dot.id] = (state.sent[dot.id] || []).filter(id => id > state.dots[dot.id]);
-          save();
-          continue;
-        }
-        for (const item of messages) {
-          if (Number(item.id) <= state.dots[dot.id]) continue;
-          if (item.direction === 'out') {
-            room.append({ thread: dotThread(dot), at: item.at, author: dot.name, author_kind: 'dot', text: String(item.text || ''), kind: item.kind });
-            if (thinking.delete(dot.id)) emitPresence();
-          } else if (item.direction === 'in') {
-            const sent = state.sent[dot.id] || [];
-            if (sent.includes(Number(item.id))) state.sent[dot.id] = sent.filter(id => id !== Number(item.id));
-            else room.append({ thread: dotThread(dot), at: item.at, author: item.author == null ? 'User' : humanAuthor(item.author),
-              author_kind: 'human', ...(item.author == null ? { via: 'other' } : {}), text: String(item.text || ''), kind: item.kind });
+        try {
+          const first = state.dots[dot.id] === undefined;
+          const cursor = state.dots[dot.id] ?? 0;
+          const args = ['duty', 'messages', dot.home_duty_id];
+          if (!first && cursor > 0) args.push('--after', String(cursor));
+          args.push('--limit', first ? '1' : '100', '--json');
+          const messages = array(await cli(args), 'duty messages');
+          if (first) {
+            state.dots[dot.id] = Math.max(0, ...messages.map(item => Number(item.id) || 0));
+            state.sent[dot.id] = (state.sent[dot.id] || []).filter(id => id > state.dots[dot.id]);
+            save();
+            continue;
           }
-          state.dots[dot.id] = Number(item.id);
-          save();
+          for (const item of messages) {
+            if (Number(item.id) <= state.dots[dot.id]) continue;
+            if (item.direction === 'out') {
+              room.append({ thread: dotThread(dot), at: item.at, author: dot.name, author_kind: 'dot', text: String(item.text || ''), kind: item.kind });
+              if (thinking.delete(dot.id)) emitPresence();
+            } else if (item.direction === 'in') {
+              const sent = state.sent[dot.id] || [];
+              if (sent.includes(Number(item.id))) state.sent[dot.id] = sent.filter(id => id !== Number(item.id));
+              else room.append({ thread: dotThread(dot), at: item.at, author: item.author == null ? 'User' : humanAuthor(item.author),
+                author_kind: 'human', ...(item.author == null ? { via: 'other' } : {}), text: String(item.text || ''), kind: item.kind });
+            }
+            state.dots[dot.id] = Number(item.id);
+            save();
+          }
+        } catch (error) {
+          log(`Chat dots: ${dot.name}: ${error.message}`);
         }
       }
     } finally { polling = false; }

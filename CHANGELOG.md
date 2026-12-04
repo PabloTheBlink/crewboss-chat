@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Handle empty dot histories without passing an invalid zero cursor, and continue polling other dots after a dot error.
+
 ## 0.3.0
 
 - Add isolated dot threads with General as the main dot, plus recent read-only interactive session threads.
