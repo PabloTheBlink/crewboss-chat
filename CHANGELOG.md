@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- iOS: the page no longer jumps up when the keyboard opens; the composer stays right above it.
+
 ## 0.2.0
 
 - Mobile-first chat UI: bubbles (your messages on the right), grouped authors, long agent answers folded with "Show more", a reply button per message, compact header, typing indicator, new-messages pill.

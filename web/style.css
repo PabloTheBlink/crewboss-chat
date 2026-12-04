@@ -64,13 +64,18 @@ html, body {
   margin: 0;
   padding: 0;
   height: 100%;
-  height: 100dvh;
   overflow: hidden;
+  overscroll-behavior: none;
   -webkit-text-size-adjust: 100%;
 }
 
 body {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
   height: var(--vvh, 100dvh);
+  transform: translateY(var(--vvt, 0px));
   background: var(--bg);
   color: var(--text);
   font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;

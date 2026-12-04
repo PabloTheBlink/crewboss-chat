@@ -443,6 +443,7 @@ if (window.visualViewport) {
   const syncViewport = () => {
     const wasBottom = isNearBottom();
     document.documentElement.style.setProperty('--vvh', `${window.visualViewport.height}px`);
+    document.documentElement.style.setProperty('--vvt', `${window.visualViewport.offsetTop}px`);
     if (wasBottom) {
       requestAnimationFrame(() => { list.scrollTop = list.scrollHeight; });
     }
@@ -452,7 +453,11 @@ if (window.visualViewport) {
   syncViewport();
 }
 
+input.addEventListener('focus', () => window.scrollTo(0, 0));
+input.addEventListener('blur', () => window.scrollTo(0, 0));
+
 window.addEventListener('resize', () => {
+  window.scrollTo(0, 0);
   for (const check of clampCheckers) check();
 });
 
