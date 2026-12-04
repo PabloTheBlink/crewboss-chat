@@ -1,0 +1,41 @@
+:root { color-scheme: light dark; --bg:#f4f6fb; --surface:#fff; --text:#192033; --muted:#667085; --line:#dfe3ec; --human:#315ac7; --dot:#0b8d78; --agent:#9b5b19; --system:#667085; --focus:#4169e1; }
+@media (prefers-color-scheme: dark) { :root { --bg:#111827; --surface:#1d2737; --text:#eef2f8; --muted:#a9b5c5; --line:#384658; --human:#8eacff; --dot:#6edbc4; --agent:#f2bf75; --system:#abb4c1; --focus:#9ab2ff; } }
+* { box-sizing:border-box; }
+html, body { margin:0; height:100%; }
+body { background:var(--bg); color:var(--text); font:15px/1.45 system-ui,-apple-system,sans-serif; display:flex; flex-direction:column; }
+button, textarea { font:inherit; }
+button { cursor:pointer; }
+header { display:flex; align-items:center; justify-content:space-between; gap:1rem; padding:.75rem max(1rem,env(safe-area-inset-right)); border-bottom:1px solid var(--line); background:var(--surface); }
+h1 { margin:0; font-size:1.1rem; letter-spacing:-.02em; }
+header p { margin:0; font-size:.8rem; color:var(--muted); }
+#connection { color:var(--muted); font-size:.8rem; white-space:nowrap; }
+main { flex:1; overflow:auto; width:100%; padding:1rem max(1rem,env(safe-area-inset-right)) 1.5rem; scroll-behavior:smooth; }
+.message { width:min(100%,720px); margin:0 auto .65rem; padding:.65rem .8rem; border:1px solid var(--line); border-left:3px solid var(--system); border-radius:9px; background:var(--surface); overflow-wrap:anywhere; cursor:pointer; }
+.message:hover { border-color:var(--focus); }
+.message.human { border-left-color:var(--human); }
+.message.dot { border-left-color:var(--dot); }
+.message.agent { border-left-color:var(--agent); }
+.message.system { border-left-color:var(--system); color:var(--muted); }
+.meta { display:flex; justify-content:space-between; gap:1rem; color:var(--muted); font-size:.78rem; }
+.author { font-weight:700; color:var(--system); }
+.via { margin-left:.45rem; color:var(--muted); font-size:.72rem; }
+.human .author { color:var(--human); }
+.dot .author { color:var(--dot); }
+.agent .author { color:var(--agent); }
+.quote { margin:.4rem 0; padding:.35rem .55rem; border-left:2px solid var(--line); color:var(--muted); font-size:.85rem; white-space:pre-wrap; }
+.body { margin:.35rem 0 0; white-space:pre-wrap; }
+.choices { display:flex; gap:.4rem; margin-top:.6rem; }
+.choices button { border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--text); padding:.3rem .8rem; }
+#presence { min-height:1.6rem; padding:.2rem 1rem; text-align:center; font-size:.82rem; color:var(--muted); }
+#composer { position:relative; border-top:1px solid var(--line); background:var(--surface); padding:.6rem max(1rem,env(safe-area-inset-right)) calc(.6rem + env(safe-area-inset-bottom)); }
+.compose-row { display:flex; gap:.5rem; width:min(100%,720px); margin:auto; align-items:end; }
+textarea { flex:1; min-height:2.8rem; max-height:9rem; resize:vertical; border:1px solid var(--line); border-radius:8px; padding:.65rem; background:var(--bg); color:var(--text); }
+#send { padding:.65rem 1rem; border:0; border-radius:8px; background:var(--human); color:var(--surface); font-weight:700; }
+@media (prefers-color-scheme: dark) { #send { color:#111827; } }
+#reply { width:min(100%,720px); margin:0 auto .45rem; color:var(--muted); font-size:.85rem; display:flex; justify-content:space-between; gap:1rem; }
+#reply[hidden], #suggestions[hidden] { display:none; }
+#cancel-reply { background:none; border:0; color:var(--muted); font-size:1.2rem; }
+#suggestions { position:absolute; bottom:100%; left:50%; transform:translateX(-50%); width:min(calc(100% - 2rem),720px); max-height:14rem; overflow:auto; background:var(--surface); border:1px solid var(--line); border-radius:8px 8px 0 0; box-shadow:0 -4px 16px #0002; }
+#suggestions button { display:block; width:100%; text-align:left; border:0; border-bottom:1px solid var(--line); background:transparent; color:var(--text); padding:.5rem .75rem; }
+#suggestions button:hover, #suggestions button:focus { background:var(--bg); }
+:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }

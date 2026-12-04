@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>crewboss chat</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header><div><h1>crewboss chat</h1><p id="identity">Connecting…</p></div><span id="connection" role="status">Connecting</span></header>
+  <main id="messages" aria-live="polite" aria-label="Chat messages"></main>
+  <div id="presence" aria-live="polite"></div>
+  <form id="composer">
+    <div id="reply" hidden><span id="reply-label"></span><button type="button" id="cancel-reply" aria-label="Cancel reply">×</button></div>
+    <div id="suggestions" role="listbox" hidden></div>
+    <div class="compose-row"><textarea id="text" rows="2" maxlength="4000" placeholder="Message the room… Use @ to mention" aria-label="Message" required></textarea><button type="submit" id="send">Send</button></div>
+  </form>
+</body>
+</html>
