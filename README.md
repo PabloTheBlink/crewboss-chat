@@ -43,7 +43,7 @@ The service listens on `127.0.0.1:8790` by default. Tailscale Serve supplies the
 
 Environment values take precedence over workspace `.env` values. Messages are appended to `.crewboss/chat/room.jsonl`, with a `thread` field. Older lines without `thread` appear in General. Dot cursors, event cursor, and launched runs are stored in `.crewboss/chat/state.json`. Keep `.crewboss/` out of version control.
 
-This version requires crewboss support for `dot list --json` status fields, `dot add --json`, `dot say --author --json`, `duty messages --after --json`, and `events --follow --all-sessions --json` events containing `notify` and `dot`.
+This version requires crewboss support for `dot list --json` status fields, `dot add --json`, `dot say --author --json`, `duty messages --after --json`, `duty runs --changed-since --json`, and `events --follow --all-sessions --json` events containing `notify` and `dot`.
 
 ## Threads and messages
 
@@ -61,16 +61,18 @@ Within a dot thread:
 
 Dot output and agent events are displayed without forwarding their mentions. Dots can talk to each other using `dot say` directly.
 
+Duty rounds appear live in their dot's thread; rounds without a dot appear in General. A running round shows its duty title, elapsed time, persona, and model. Completed cards show the outcome and a short summary; tap to read the full summary and actions. Skipped rounds are stored but hidden in the interface. **Show rounds** in the thread header is on by default and remembered per viewer in this browser. Running rounds contribute to the thread's working count.
+
 ## HTTP API
 
 Every route except `/health` requires the allowed Tailscale login header. POST requests require JSON and a matching Origin when Origin is present.
 
 | Route | Result |
 | --- | --- |
-| `GET /api/threads` | Dot and recent session threads. General first, others by latest activity. Each includes status, last message, thinking, and working agent count. |
+| `GET /api/threads` | Dot and recent session threads. General first, others by latest activity. Each includes status, last message, thinking, `rounds_running`, and `working_runs` (running agents plus rounds). |
 | `GET /api/messages?thread=dot:<id>&after=0&limit=100` | Messages in one thread, ordered by room log ID. `after` and `limit` use the existing cursor rules. |
 | `POST /api/messages` | `{ "thread": "dot:<id>", "text": "Hello", "reply_to": 123 }`; `reply_to` is optional and must refer to the same thread. Plain session messages return 400. |
-| `GET /api/stream?after=0` | SSE for new messages (each includes `thread`) and `threads` events when thread metadata changes. |
+| `GET /api/stream?after=0` | SSE for new messages (each includes `thread`), updated round messages with the same ID, and `threads` events when thread metadata changes. |
 | `POST /api/dots` | `{ "name": "Scout" }`; creates a dot and returns its thread. Names are 1–40 letters, digits, spaces, hyphens, or underscores. |
 | `GET /api/me`, `GET /api/members` | Current viewer and mention/presence data. |
 
@@ -83,7 +85,7 @@ The HTTP service binds only to loopback. Every route except `/health` requires a
 Run the suite with:
 
 ```sh
-env -u CREWBOSS_CONFIG -u CREWBOSS_RUN_ID bash -c 'ulimit -v 4000000; timeout 300 node --test'
+env -u CREWBOSS_CONFIG -u CREWBOSS_RUN_ID -u CREWBOSS_NOTIFY bash -c 'ulimit -v 4000000; timeout 300 node --test'
 ```
 
 Tests use fake crewboss calls and in-memory HTTP requests. The preview fixture in the chat preview scratchpad uses three fake dots and one interactive session.

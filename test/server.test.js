@@ -113,7 +113,7 @@ test('GET threads lists General first and includes status, last message, and act
   assert.equal(response.json[0].title, 'General');
   assert.equal(response.json[0].subtitle, 'Nova');
   assert.equal(response.json[0].status, 'Working');
-  assert.deepEqual(Object.keys(response.json[0]).sort(), ['id','kind','last_message','main','status','status_at','subtitle','thinking','title','working_runs'].sort());
+  assert.deepEqual(Object.keys(response.json[0]).sort(), ['id','kind','last_message','main','rounds_running','status','status_at','subtitle','thinking','title','working_runs'].sort());
   assert.equal(response.json[1].last_message.text.length, 120);
   assert.equal(bridge.threads()[1].main, false);
 });
@@ -172,5 +172,28 @@ test('SSE threads event updates when a dot status changes', async () => {
   changing.status_at = new Date().toISOString();
   await bridge.refresh();
   assert.match(stream.res.text, /Ready for review/);
+  stream.res.emit('close');
+});
+
+test('skipped rounds stay in the messages API and a round update streams with the same id', async () => {
+  const { server, room } = await fixture();
+  const stream = request(server, { url: '/api/stream?after=0', headers: auth });
+  const skipped = room.append({ key: 'round:1', thread: 'dot:dot1', author: 'Nova round', author_kind: 'round', text: '',
+    round: { id: 1, status: 'skipped', summary: '', actions: [] } });
+  const first = room.append({ key: 'round:2', thread: 'dot:dot1', author: 'Improve traffic', author_kind: 'round', text: '',
+    round: { id: 2, status: 'running', summary: '', actions: [] } });
+  const updated = room.append({ key: 'round:2', thread: 'dot:dot1', author: 'Improve traffic', author_kind: 'round', text: 'Done',
+    round: { id: 2, status: 'ok', summary: 'Done', actions: ['Published report'] } });
+  room.append({ key: 'round:3', thread: 'dot:dot1', author: 'Nova round', author_kind: 'round', text: '',
+    round: { id: 3, status: 'skipped', summary: '', actions: [] } });
+  const response = await request(server, { url: '/api/messages?thread=dot%3Adot1', headers: auth }).done;
+  assert.equal(response.json.length, 3);
+  assert.equal(response.json[0].id, skipped.id);
+  assert.equal(response.json[0].round.status, 'skipped');
+  assert.equal(response.json[1].id, first.id);
+  assert.equal(response.json[1].round.status, 'ok');
+  assert.equal((await request(server, { url: '/api/threads', headers: auth }).done).json[0].last_message.id, first.id);
+  assert.equal(updated.id, first.id);
+  assert.equal((stream.res.text.match(/"key":"round:2"/g) || []).length, 2);
   stream.res.emit('close');
 });

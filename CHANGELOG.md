@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Show live duty rounds as compact, expandable cards in dot threads and General, with a per-viewer Show rounds toggle.
+- Update running rounds in place when they finish, and include them in thread working counts and presence.
+- Persist round updates in the room log while keeping one message per round on replay.
+
 ## 0.3.1
 
 - Handle empty dot histories without passing an invalid zero cursor, and continue polling other dots after a dot error.

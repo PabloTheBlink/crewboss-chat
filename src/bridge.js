@@ -48,7 +48,7 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
   state.sessions ||= {};
   const save = () => writeState(settings.statePath, state, fileSystem);
   let dots = [], personas = [], stopped = false;
-  let lastRefresh = 0, pollTimer, follower, backoffTimer, backoffResolve, polling = false;
+  let lastRefresh = 0, pollTimer, roundTimer, lastRoundPoll, follower, backoffTimer, backoffResolve, polling = false, pollingRounds = false;
   const wait = sleep || (ms => new Promise(resolve => { backoffResolve = resolve; backoffTimer = setTimeout(resolve, ms); }));
   const thinking = new Map();
   const presenceListeners = new Set(), threadListeners = new Set();
@@ -56,21 +56,26 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
   const mainDot = () => resolveDefaultDot(dots, settings.dot).dot || dots.find(dot => dot.id === state.mainDotId) || dots[0];
   const mainId = () => mainDot() ? dotThread(mainDot()) : null;
   const normalizedThread = message => message.thread || mainId();
+  const runningRounds = () => room.all().filter(message => message.author_kind === 'round' && message.round?.status === 'running');
   const presence = () => ({
     thinking: [...thinking.values()].map(item => ({ name: item.name, id: item.id, thread: item.thread })),
-    working: Object.entries(state.runs).filter(([, run]) => run.working).map(([id, run]) => ({ run_id: Number(id), name: `${run.persona} #${id}`, thread: run.thread || mainId() })),
+    working: [
+      ...Object.entries(state.runs).filter(([, run]) => run.working).map(([id, run]) => ({ run_id: Number(id), name: `${run.persona} #${id}`, thread: run.thread || mainId() })),
+      ...runningRounds().map(message => ({ round_id: message.round.id, name: message.author, thread: normalizedThread(message) })),
+    ],
   });
   const threads = () => {
     const all = room.all();
     const latest = new Map();
-    for (const message of all) latest.set(normalizedThread(message), message);
+    for (const message of all) if (message.round?.status !== 'skipped') latest.set(normalizedThread(message), message);
     const value = dots.map(dot => {
       const id = dotThread(dot), message = latest.get(id);
       return { id, kind: 'dot', title: dot.id === mainDot()?.id ? 'General' : dot.name,
         subtitle: dot.id === mainDot()?.id ? dot.name : '', main: dot.id === mainDot()?.id,
         status: dot.status ?? null, status_at: dot.status_at ?? null,
         last_message: message ? { id: message.id, at: message.at, author: message.author, text: String(message.text || '').slice(0, 120) } : null,
-        thinking: thinking.has(dot.id), working_runs: Object.values(state.runs).filter(run => run.working && (run.thread || mainId()) === id).length };
+        thinking: thinking.has(dot.id), rounds_running: runningRounds().filter(message => normalizedThread(message) === id).length,
+        working_runs: Object.values(state.runs).filter(run => run.working && (run.thread || mainId()) === id).length + runningRounds().filter(message => normalizedThread(message) === id).length };
     });
     for (const [notify, at] of Object.entries(state.sessions)) {
       if (now() - Date.parse(at) > 86400000) continue;
@@ -78,7 +83,7 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
       value.push({ id, kind: 'session', title: sessionTitle(notify), subtitle: sessionTask(all.filter(item => normalizedThread(item) === id)), main: false,
         status: null, status_at: null,
         last_message: message ? { id: message.id, at: message.at, author: message.author, text: String(message.text || '').slice(0, 120) } : null,
-        thinking: false, working_runs: Object.values(state.runs).filter(run => run.working && (run.thread || mainId()) === id).length });
+        thinking: false, rounds_running: 0, working_runs: Object.values(state.runs).filter(run => run.working && (run.thread || mainId()) === id).length });
     }
     value.sort((a, b) => Number(b.main) - Number(a.main) || Math.max(Date.parse(b.last_message?.at) || 0, Date.parse(b.status_at) || 0) - Math.max(Date.parse(a.last_message?.at) || 0, Date.parse(a.status_at) || 0));
     return value;
@@ -174,6 +179,32 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
       }
     } finally { polling = false; }
   };
+  const pollRounds = async () => {
+    if (pollingRounds) return;
+    pollingRounds = true;
+    const polledAt = now();
+    try {
+      const args = ['duty', 'runs'];
+      if (lastRoundPoll !== undefined) args.push('--changed-since', new Date(Math.max(0, lastRoundPoll - 5000)).toISOString());
+      args.push('--limit', lastRoundPoll === undefined ? '30' : '200', '--json');
+      const rounds = array(await cli(args), 'duty runs');
+      let changed = false;
+      for (const item of rounds) {
+        if (!Number.isSafeInteger(item.id) || !item.duty) continue;
+        const thread = item.dot?.id ? `dot:${item.dot.id}` : mainId();
+        const author = item.duty.role === 'home' ? `${item.dot?.name || 'General'} round` : String(item.duty.title || 'Duty');
+        const key = `round:${item.id}`;
+        const previous = room.getByKey(key);
+        const message = room.append({ key, thread, at: item.started_at, author, author_kind: 'round',
+          text: String(item.summary || ''), round: { id: item.id, status: item.status, started_at: item.started_at,
+            finished_at: item.finished_at, summary: String(item.summary || ''), actions: Array.isArray(item.actions) ? item.actions.map(String) : [],
+            persona: item.duty.persona ?? null, model: item.model ?? null, deep: Boolean(item.deep), role: item.duty.role } });
+        if (previous !== message) changed = true;
+      }
+      lastRoundPoll = polledAt;
+      if (changed) emitPresence();
+    } finally { pollingRounds = false; }
+  };
   const handleEvent = async event => {
     if (!event || !Number.isInteger(event.id) || event.id <= state.eventId) return;
     if (event.direction === 'out' && typeof event.notify === 'string' && !event.notify.startsWith('duty:'))
@@ -238,12 +269,14 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
   const start = async () => {
     await refresh();
     await pollDots();
+    await pollRounds();
     pollTimer = setInterval(() => { pollDots().catch(error => log(`Chat dots: ${error.message}`)); }, 2000);
+    roundTimer = setInterval(() => { pollRounds().catch(error => log(`Chat rounds: ${error.message}`)); }, 5000);
     watchEvents().catch(error => log(`Chat events: ${error.message}`));
   };
   return {
-    start, stop() { stopped = true; clearInterval(pollTimer); clearTimeout(backoffTimer); backoffResolve?.(); follower?.kill(); },
-    refresh, pollDots, handleEvent, watchEvents, presence, threads, mainId,
+    start, stop() { stopped = true; clearInterval(pollTimer); clearInterval(roundTimer); clearTimeout(backoffTimer); backoffResolve?.(); follower?.kill(); },
+    refresh, pollDots, pollRounds, handleEvent, watchEvents, presence, threads, mainId,
     onPresence(listener) { presenceListeners.add(listener); return () => presenceListeners.delete(listener); },
     onThreads(listener) { threadListeners.add(listener); return () => threadListeners.delete(listener); },
     members() { expireThinking(); return { dots, personas, runs: Object.entries(state.runs).slice(-50).map(([id, run]) => ({ run_id: Number(id), name: `${run.persona} #${id}`, working: Boolean(run.working), thread: run.thread || mainId() })), ...presence() }; },

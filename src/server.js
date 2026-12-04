@@ -68,11 +68,12 @@ export function createChatServer({ settings, room, bridge, fileSystem = fs } = {
         if (!Number.isSafeInteger(after) || after < 0) return send(res, 400, { error: 'Invalid cursor.' });
         res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
         let last = after;
-        const write = message => { if (message.id > last) { last = message.id; res.write(`data: ${JSON.stringify({ ...message, thread: message.thread || bridge.mainId() })}\n\n`); } };
+        const write = message => { if (message.id > last || message.key) { last = Math.max(last, message.id); res.write(`data: ${JSON.stringify({ ...message, thread: message.thread || bridge.mainId() })}\n\n`); } };
         const unsubscribe = room.subscribe(write);
         const unpresence = bridge.onPresence(value => res.write(`event: presence\ndata: ${JSON.stringify(value)}\n\n`));
         const unthreads = bridge.onThreads(value => res.write(`event: threads\ndata: ${JSON.stringify(value)}\n\n`));
         for (const message of room.after(after, 2000)) write(message);
+        for (const message of room.all().filter(item => item.key && item.id <= after)) write(message);
         res.write(`event: presence\ndata: ${JSON.stringify(bridge.presence())}\n\n`);
         res.write(`event: threads\ndata: ${JSON.stringify(bridge.threads())}\n\n`);
         const timer = setInterval(() => res.write(': keepalive\n\n'), 25000);

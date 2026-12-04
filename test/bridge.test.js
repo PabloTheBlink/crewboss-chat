@@ -376,3 +376,84 @@ test('invalid configured General dot is rejected during refresh', async () => {
   const configured = createBridge({ settings, room, cli, detached: () => {} });
   await assert.rejects(configured.refresh(), /CREWBOSS_DOT=Missing/);
 });
+
+const dutyRound = (id, overrides = {}) => ({
+  id, duty_id: 'duty1', started_at: '2026-12-04T18:15:00Z', finished_at: null,
+  status: 'running', summary: '', actions: [], deep: false, tier: 'medium', model: 'fake:model',
+  duty: { id: 'duty1', title: 'Improve traffic', role: 'responsibility', persona: 'writer' },
+  dot: { id: 'dot2', name: 'Scout' }, ...overrides,
+});
+
+test('duty round feed updates a running round in place when it finishes', async () => {
+  let time = Date.parse('2026-12-04T18:15:10Z');
+  let feed = [dutyRound(72)];
+  const calls = [];
+  const { bridge, room, settings } = setup(async args => {
+    if (args[0] === 'dot') return JSON.stringify([dot, { id: 'dot2', name: 'Scout' }]);
+    if (args[0] === 'personas') return '[]';
+    calls.push(args);
+    return JSON.stringify(feed);
+  }, { now: () => time });
+  await bridge.refresh();
+  await bridge.pollRounds();
+  assert.deepEqual(calls[0], ['duty', 'runs', '--limit', '30', '--json']);
+  assert.equal(room.all().length, 1);
+  assert.equal(room.getByKey('round:72').round.status, 'running');
+  const id = room.getByKey('round:72').id;
+  time += 5000;
+  feed = [dutyRound(72, { status: 'ok', finished_at: '2026-12-04T18:24:00Z', summary: 'Traffic improved.', actions: ['Published report'] })];
+  await bridge.pollRounds();
+  assert.deepEqual(calls[1], ['duty', 'runs', '--changed-since', '2026-12-04T18:15:05.000Z', '--limit', '200', '--json']);
+  assert.equal(room.all().length, 1);
+  assert.equal(room.getByKey('round:72').id, id);
+  assert.equal(room.getByKey('round:72').round.summary, 'Traffic improved.');
+  await bridge.pollRounds();
+  assert.equal(fs.readFileSync(settings.roomPath, 'utf8').trim().split('\n').length, 2);
+});
+
+test('duty rounds route to their dot or General and use home and responsibility authors', async () => {
+  const { bridge, room } = setup(async args => {
+    if (args[0] === 'dot') return JSON.stringify([dot, { id: 'dot2', name: 'Scout' }]);
+    if (args[0] === 'personas') return '[]';
+    return JSON.stringify([
+      dutyRound(72),
+      dutyRound(73, { duty: { id: 'home', title: 'Home', role: 'home', persona: null } }),
+      dutyRound(74, { dot: null }),
+    ]);
+  });
+  await bridge.refresh();
+  await bridge.pollRounds();
+  assert.deepEqual(room.all().map(item => [item.thread, item.author]), [
+    ['dot:dot2', 'Improve traffic'], ['dot:dot2', 'Scout round'], ['dot:dot1', 'Improve traffic'],
+  ]);
+  assert.equal(room.getByKey('round:73').round.role, 'home');
+});
+
+test('running duty rounds count toward working presence and thread rounds_running', async () => {
+  const { bridge } = setup(async args => {
+    if (args[0] === 'dot') return JSON.stringify([dot, { id: 'dot2', name: 'Scout' }]);
+    if (args[0] === 'personas') return '[]';
+    return JSON.stringify([dutyRound(72)]);
+  });
+  await bridge.refresh();
+  await bridge.pollRounds();
+  await bridge.handleEvent({ id: 1, run_id: 50, direction: 'out', kind: 'started', run_name: 'writer',
+    dot: { id: 'dot2', name: 'Scout' }, at: '2026-12-04T18:16:00Z', message: 'Started' });
+  const scoutThread = bridge.threads().find(item => item.id === 'dot:dot2');
+  assert.equal(scoutThread.rounds_running, 1);
+  assert.equal(scoutThread.working_runs, 2);
+  assert.equal(bridge.presence().working.find(item => item.round_id === 72).thread, 'dot:dot2');
+});
+
+test('room log replay keeps the latest line for each round key', () => {
+  const cwd = directory();
+  const file = `${cwd}/room.jsonl`;
+  const room = createRoom(file);
+  room.append({ key: 'round:72', author_kind: 'round', text: 'working' });
+  room.append({ key: 'round:72', author_kind: 'round', text: 'finished' });
+  assert.equal(fs.readFileSync(file, 'utf8').trim().split('\n').length, 2);
+  const replayed = createRoom(file);
+  assert.equal(replayed.all().length, 1);
+  assert.equal(replayed.getByKey('round:72').text, 'finished');
+  assert.equal(replayed.latest(), 1);
+});

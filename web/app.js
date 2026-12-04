@@ -15,11 +15,15 @@ const presenceBox = document.querySelector('#presence');
 const presenceText = document.querySelector('#presence-text');
 const newMessagesBtn = document.querySelector('#new-messages');
 const newMessagesText = document.querySelector('#new-messages-text');
+const roundsToggle = document.querySelector('#show-rounds');
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const messageMap = new Map();
+const roundRows = new Map();
+const seenRoundUpdates = new Set();
+let showRounds = true;
 let threads = [];
 let activeThread = null;
 let switchToken = 0;
@@ -131,8 +135,91 @@ function attachClampToggle(body, footer) {
 
 const clampCheckers = [];
 
+function roundDuration(round) {
+  const end = round.status === 'running' ? Date.now() : Date.parse(round.finished_at);
+  const minutes = Math.max(0, Math.floor((end - Date.parse(round.started_at)) / 60000));
+  return minutes < 1 ? '<1 min' : `${minutes} min`;
+}
+
+function renderRound(message) {
+  const old = roundRows.get(message.id);
+  if (message.round.status === 'skipped') { old?.remove(); roundRows.delete(message.id); return; }
+  const expanded = old?.querySelector('details')?.open || false;
+  const row = document.createElement('article');
+  row.className = 'msg-row round-row';
+  row.hidden = !showRounds;
+  const card = document.createElement('details');
+  card.className = `round-card ${message.round.status}`;
+  card.open = expanded;
+  const heading = document.createElement('summary');
+  const line = document.createElement('span');
+  line.className = 'round-line';
+  const title = document.createElement('strong');
+  title.textContent = message.author;
+  const status = document.createElement('span');
+  status.className = 'round-status';
+  const labels = { running: 'working…', ok: 'ok', issues: 'issues', error: 'error' };
+  const symbols = { running: '⟳', ok: '✓', issues: '⚠', error: '✕' };
+  const symbol = document.createElement('span');
+  symbol.className = 'round-symbol';
+  symbol.textContent = symbols[message.round.status] || '•';
+  status.textContent = `· ${labels[message.round.status] || message.round.status}`;
+  const duration = document.createElement('span');
+  duration.className = 'round-duration';
+  duration.textContent = `· ${roundDuration(message.round)}`;
+  if (message.round.status === 'running') duration.dataset.startedAt = message.round.started_at;
+  line.append(symbol, title, status, duration);
+  heading.append(line);
+  const meta = document.createElement('small');
+  meta.className = 'round-meta';
+  meta.textContent = [message.round.persona, message.round.model, message.round.deep ? 'deep' : ''].filter(Boolean).join(' · ');
+  if (meta.textContent) heading.append(meta);
+  if (message.round.status !== 'running' && message.round.summary) {
+    const preview = document.createElement('span');
+    preview.className = 'round-preview';
+    preview.textContent = message.round.summary;
+    heading.append(preview);
+  }
+  card.append(heading);
+  if (message.round.summary) {
+    const full = document.createElement('p');
+    full.className = 'round-full';
+    full.textContent = message.round.summary;
+    card.append(full);
+  }
+  if (message.round.actions.length) {
+    const actions = document.createElement('ul');
+    actions.className = 'round-actions';
+    for (const action of message.round.actions) {
+      const item = document.createElement('li');
+      item.textContent = action;
+      actions.append(item);
+    }
+    card.append(actions);
+  }
+  row.append(card);
+  if (old) old.replaceWith(row);
+  else list.append(row);
+  roundRows.set(message.id, row);
+}
+
 function render(message) {
-  if (messageMap.has(message.id) || (message.thread || threads.find(item => item.main)?.id) !== activeThread) return;
+  if ((message.thread || threads.find(item => item.main)?.id) !== activeThread) return;
+  if (messageMap.has(message.id) && message.author_kind !== 'round') return;
+  if (message.author_kind === 'round') {
+    const old = messageMap.get(message.id);
+    messageMap.set(message.id, message);
+    lastVisibleId = Math.max(lastVisibleId, message.id);
+    lastId = Math.max(lastId, message.id);
+    const wasNearBottom = isNearBottom();
+    renderRound(message);
+    if (!old && message.round.status !== 'skipped') {
+      if (wasNearBottom) scrollToBottom(false);
+      else if (historyLoaded && showRounds) { unreadCount += 1; newMessagesText.textContent = unreadCount === 1 ? 'New message' : `${unreadCount} new messages`; newMessagesBtn.hidden = false; }
+    }
+    lastRendered = null;
+    return;
+  }
   messageMap.set(message.id, message);
   lastVisibleId = Math.max(lastVisibleId, message.id);
   lastId = Math.max(lastId, message.id);
@@ -450,10 +537,14 @@ function connect() {
   };
   source.onmessage = event => {
     const message = JSON.parse(event.data);
+    const roundSeen = message.key && seenRoundUpdates.has(message.key);
+    if (message.key) seenRoundUpdates.add(message.key);
     lastId = Math.max(lastId, message.id);
     const thread = message.thread || threads.find(item => item.main)?.id;
     if (thread === activeThread) render(message);
-    else if (message.id > readId(thread)) { unread.set(thread, (unread.get(thread) || 0) + 1); renderThreads(); }
+    else if (!roundSeen && message.round?.status !== 'skipped' && (showRounds || message.author_kind !== 'round') && message.id > readId(thread)) {
+      unread.set(thread, (unread.get(thread) || 0) + 1); renderThreads();
+    }
   };
   source.addEventListener('presence', event => showPresence(JSON.parse(event.data)));
   source.addEventListener('threads', event => { threads = JSON.parse(event.data); renderThreads(); updateHeader(); });
@@ -508,7 +599,7 @@ function renderThreads() {
     copy.append(name, preview);
     if (thread.thinking || thread.working_runs) {
       const activity = document.createElement('span'); activity.className = 'thread-activity';
-      activity.textContent = [thread.thinking ? 'thinking…' : '', thread.working_runs ? `${thread.working_runs} agent${thread.working_runs === 1 ? '' : 's'} working` : ''].filter(Boolean).join(' · ');
+      activity.textContent = [thread.thinking ? 'thinking…' : '', thread.working_runs ? `${thread.working_runs} working` : ''].filter(Boolean).join(' · ');
       copy.append(activity);
     }
     const trailing = document.createElement('span'); trailing.className = 'thread-trailing';
@@ -536,6 +627,7 @@ function updateHeader() {
   const selected = threads.find(item => item.id === activeThread);
   title.textContent = selected?.title || 'Select a thread';
   subtitle.textContent = selected?.main ? [selected.subtitle, selected.status].filter(Boolean).join(' · ') : selected?.status || selected?.subtitle || '';
+  roundsToggle.hidden = !selected || selected.kind !== 'dot';
   updateComposer();
 }
 async function openFromHash() {
@@ -547,7 +639,7 @@ async function openFromHash() {
   if (id === activeThread) return;
   activeThread = id;
   document.body.classList.toggle('thread-open', Boolean(id));
-  messageMap.clear(); list.replaceChildren(); clampCheckers.length = 0; lastRendered = null; lastVisibleId = 0; historyLoaded = false;
+  messageMap.clear(); roundRows.clear(); list.replaceChildren(); clampCheckers.length = 0; lastRendered = null; lastVisibleId = 0; historyLoaded = false;
   replyTo = undefined; replyBox.hidden = true; suggestions.hidden = true; unreadCount = 0;
   updateHeader(); renderThreads();
   if (!id) return;
@@ -578,11 +670,24 @@ document.querySelector('#dot-form').addEventListener('submit', async event => {
 });
 resizeInput();
 
+roundsToggle.addEventListener('click', () => {
+  showRounds = !showRounds;
+  roundsToggle.setAttribute('aria-pressed', String(showRounds));
+  for (const row of roundRows.values()) row.hidden = !showRounds;
+  try { localStorage.setItem(`crewboss-chat:rounds:${me.login}`, String(showRounds)); } catch { /* Storage may be disabled. */ }
+});
+setInterval(() => {
+  for (const duration of list.querySelectorAll('.round-duration[data-started-at]'))
+    duration.textContent = `· ${roundDuration({ status: 'running', started_at: duration.dataset.startedAt })}`;
+}, 30000);
+
 try {
   const [meData, available, initialThreads] = await Promise.all([
     json('/api/me'), json('/api/members'), json('/api/threads'),
   ]);
   me = meData; members = available; threads = initialThreads;
+  try { showRounds = localStorage.getItem(`crewboss-chat:rounds:${me.login}`) !== 'false'; } catch { showRounds = true; }
+  roundsToggle.setAttribute('aria-pressed', String(showRounds));
   renderThreads(); await openFromHash(); showPresence(available);
   lastId = 0; // Replay all retained messages so other threads cannot miss activity during initial loading.
   connect();
