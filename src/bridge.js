@@ -1,8 +1,8 @@
 import * as fs from 'node:fs';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { cliArgs, runCrewboss, runDetached } from './crewboss.js';
-import { readState, writeState } from './state.js';
-import { resolveDefaultDot, routeMessage } from './routing.js';
+import { migrateLegacyState, readState, writeState } from './state.js';
+import { resolveDefaultTeam, routeMessage } from './routing.js';
 
 const array = (value, label) => {
   const parsed = JSON.parse(value);
@@ -10,7 +10,7 @@ const array = (value, label) => {
   return parsed;
 };
 const humanAuthor = value => String(value ?? '').replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, 80).trim() || 'User';
-const dotThread = dot => `dot:${dot.id}`;
+const teamThread = team => `team:${team.id}`;
 const sessionThread = notify => `session:${notify}`;
 const sessionTitle = notify => {
   let segment = String(notify).split(/[\\/]/).at(-1).replace(/\.[^.]*$/, '');
@@ -43,18 +43,19 @@ export function finishedText(event, cwd, fileSystem = fs) {
 export function createBridge({ settings, room, cli = args => runCrewboss(settings, args),
   detached = args => runDetached(settings, args), spawn = nodeSpawn,
   now = Date.now, sleep, log = console.error, fileSystem = fs } = {}) {
+  const migratedLegacyState = migrateLegacyState(settings.statePath, fileSystem);
   const state = readState(settings.statePath, fileSystem);
   state.sent ||= {};
   state.sessions ||= {};
   const save = () => writeState(settings.statePath, state, fileSystem);
-  let dots = [], personas = [], stopped = false;
+  let teams = [], personas = [], stopped = false;
   let lastRefresh = 0, pollTimer, roundTimer, lastRoundPoll, follower, backoffTimer, backoffResolve, polling = false, pollingRounds = false;
   const wait = sleep || (ms => new Promise(resolve => { backoffResolve = resolve; backoffTimer = setTimeout(resolve, ms); }));
   const thinking = new Map();
   const presenceListeners = new Set(), threadListeners = new Set();
   let lastThreads = '';
-  const mainDot = () => resolveDefaultDot(dots, settings.dot).dot || dots.find(dot => dot.id === state.mainDotId) || dots[0];
-  const mainId = () => mainDot() ? dotThread(mainDot()) : null;
+  const mainTeam = () => resolveDefaultTeam(teams, settings.team).team || teams.find(team => team.id === state.mainTeamId) || teams[0];
+  const mainId = () => mainTeam() ? teamThread(mainTeam()) : null;
   const normalizedThread = message => message.thread || mainId();
   const runningRounds = () => room.all().filter(message => message.author_kind === 'round' && message.round?.status === 'running');
   const presence = () => ({
@@ -68,13 +69,14 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
     const all = room.all();
     const latest = new Map();
     for (const message of all) if (message.round?.status !== 'skipped') latest.set(normalizedThread(message), message);
-    const value = dots.map(dot => {
-      const id = dotThread(dot), message = latest.get(id);
-      return { id, kind: 'dot', title: dot.id === mainDot()?.id ? 'General' : dot.name,
-        subtitle: dot.id === mainDot()?.id ? dot.name : '', main: dot.id === mainDot()?.id,
-        status: dot.status ?? null, status_at: dot.status_at ?? null, paused: Boolean(dot.paused_at), paused_at: dot.paused_at ?? null,
+    const value = teams.map(team => {
+      const id = teamThread(team), message = latest.get(id);
+      return { id, kind: 'team', title: team.id === mainTeam()?.id ? 'General' : team.name,
+        subtitle: team.id === mainTeam()?.id ? team.name : '', main: team.id === mainTeam()?.id,
+        header: { goal: team.goal || '', metric: team.metric, members: team.members, questions: team.questions, proposals: team.proposals },
+        status: team.status ?? null, status_at: team.status_at ?? null, paused: Boolean(team.paused_at), paused_at: team.paused_at ?? null,
         last_message: message ? { id: message.id, at: message.at, author: message.author, text: String(message.text || '').slice(0, 120) } : null,
-        thinking: thinking.has(dot.id), rounds_running: runningRounds().filter(message => normalizedThread(message) === id).length,
+        thinking: thinking.has(team.id), rounds_running: runningRounds().filter(message => normalizedThread(message) === id).length,
         working_runs: Object.values(state.runs).filter(run => run.working && (run.thread || mainId()) === id).length + runningRounds().filter(message => normalizedThread(message) === id).length };
     });
     for (const [notify, at] of Object.entries(state.sessions)) {
@@ -102,32 +104,66 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
     if (changed) emitPresence();
   };
   const refresh = async () => {
-    dots = array(await cli(['dot', 'list', '--json']), 'dot list');
-    if (settings.dot && !resolveDefaultDot(dots, settings.dot).dot) throw new Error(resolveDefaultDot(dots, settings.dot).reason);
-    personas = array(await cli(['personas', 'list', '--json']), 'personas list');
-    if (mainDot()?.id !== state.mainDotId) { state.mainDotId = mainDot()?.id; save(); }
+    const listed = array(await cli(['team', 'list', '--json']), 'team list');
+    if (settings.team && !resolveDefaultTeam(listed, settings.team).team) throw new Error(resolveDefaultTeam(listed, settings.team).reason);
+    const midnight = new Date(now());
+    midnight.setHours(0, 0, 0, 0);
+    const todayRuns = async () => {
+      const runs = [];
+      let after = 0;
+      for (let page = 0; page < 100; page++) {
+        const batch = array(await cli(['task', 'runs', '--after', String(after), '--changed-since', midnight.toISOString(), '--limit', '500', '--json']), 'task runs');
+        runs.push(...batch);
+        if (batch.length < 500) return runs;
+        const lastId = Number(batch.at(-1)?.id);
+        if (!Number.isSafeInteger(lastId) || lastId <= after) throw new Error('crewboss task runs cursor did not advance.');
+        after = lastId;
+      }
+      throw new Error('crewboss task runs exceeded the daily page limit.');
+    };
+    const [views, work, available] = await Promise.all([
+      Promise.all(listed.map(async team => JSON.parse(await cli(['team', 'show', team.id, '--json'])))),
+      todayRuns(),
+      (async () => array(await cli(['personas', 'list', '--json']), 'personas list'))(),
+    ]);
+    teams = listed.map((team, index) => {
+      const view = views[index];
+      const metric = view.watches?.find(watch => watch.metric);
+      const messages = [...(view.messages || [])].sort((a, b) => a.id - b.id);
+      const lastInbound = Math.max(0, ...messages.filter(item => item.direction === 'in').map(item => item.id));
+      const questions = [
+        ...messages.filter(item => item.direction === 'out' && item.kind === 'question' && item.id > lastInbound),
+        ...(view.tasks || []).filter(task => task.awaiting_reply && task.waiting_question).map(task => ({ ...task.waiting_question, task: task.title })),
+      ];
+      const today = work.filter(run => run.team?.id === team.id && run.ended_at && Date.parse(run.ended_at) >= midnight.getTime());
+      return { ...team, goal: view.goal, metric: metric ? { name: metric.name, latest: metric.last_output, previous: metric.previous_output } : null,
+        members: (view.members || []).map(member => ({ id: member.id, name: member.name, role: member.role, lead: member.lead,
+          today: today.filter(run => run.member?.id === member.id).map(run => ({ id: run.id, summary: run.summary, status: run.status, task: run.task?.title ?? null })) })),
+        questions, proposals: view.proposals || [] };
+    });
+    personas = available;
+    if (mainTeam()?.id !== state.mainTeamId) { state.mainTeamId = mainTeam()?.id; save(); }
     lastRefresh = now();
     emitThreads();
   };
   const route = async (message, reply) => {
     const thread = normalizedThread(message);
-    const threadDot = dots.find(dot => dotThread(dot) === thread);
-    const plan = routeMessage({ message, reply, dots, personas, threadDot, session: thread?.startsWith('session:') });
+    const threadTeam = teams.find(team => teamThread(team) === thread);
+    const plan = routeMessage({ message, reply, teams, personas, threadTeam, session: thread?.startsWith('session:') });
     if (plan.error) throw Object.assign(new Error(plan.error), { status: 400 });
     for (const action of plan.actions) {
       try {
-        if (action.type === 'dot') {
-          const result = await cli(['dot', 'say', action.dot.name, action.text, '--author', humanAuthor(message.author), '--json']);
-          try {
-            const sent = JSON.parse(result);
-            if (Number.isInteger(sent.id) && !action.crossThread) (state.sent[action.dot.id] ||= []).push(sent.id);
-            save();
-          } catch { /* Older fake runners may not return a message ID. */ }
-          if (!action.dot.paused_at) {
-            thinking.set(action.dot.id, { id: action.dot.id, name: action.dot.name, thread: dotThread(action.dot), until: now() + 600000 });
+        if (action.type === 'team') {
+          const result = await cli(['team', 'say', action.team.name, action.text, '--author', humanAuthor(message.author), '--json']);
+          const sent = JSON.parse(result);
+          if (!Number.isSafeInteger(sent.id)) throw new Error('crewboss team say did not return a message ID.');
+          if (!action.crossThread) (state.sent[action.team.id] ||= []).push(sent.id);
+          save();
+          if (!action.team.paused_at) {
+            thinking.set(action.team.id, { id: action.team.id, name: action.team.name, thread: teamThread(action.team), until: now() + 600000 });
             emitPresence();
           }
-          if (action.crossThread) room.append({ thread, author: 'Chat', author_kind: 'system', text: `Sent to ${action.dot.name}` });
+          if (action.crossThread) room.append({ thread, author: 'Chat', author_kind: 'system', text: `Sent to ${action.team.name}` });
         } else if (action.type === 'run') await cli(['say', String(action.runId), action.text]);
         else {
           state.pending.push({ persona: action.persona, task: action.task, at: now(), requestedBy: action.requestedBy, thread });
@@ -136,47 +172,46 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
           room.append({ thread, author: 'Chat', author_kind: 'system', text: `Launched ${action.persona}` });
         }
       } catch (error) {
-        room.append({ thread, author: 'Chat', author_kind: 'system', text: `Could not send to ${action.type === 'dot' ? action.dot.name : action.type === 'run' ? `run #${action.runId}` : action.persona}: ${error.message}` });
+        room.append({ thread, author: 'Chat', author_kind: 'system', text: `Could not send to ${action.type === 'team' ? action.team.name : action.type === 'run' ? `run #${action.runId}` : action.persona}: ${error.message}` });
       }
     }
   };
-  const pollDots = async () => {
+  const pollTeams = async () => {
     if (polling) return;
     polling = true;
     try {
       if (!lastRefresh || now() - lastRefresh >= 60000) await refresh();
       expireThinking();
-      for (const dot of dots) {
-        if (!dot.home_duty_id) continue;
+      for (const team of teams) {
         try {
-          const first = state.dots[dot.id] === undefined;
-          const cursor = state.dots[dot.id] ?? 0;
-          const args = ['duty', 'messages', dot.home_duty_id];
+          const first = state.teams[team.id] === undefined;
+          const cursor = state.teams[team.id] ?? 0;
+          const args = ['team', 'messages', team.id];
           if (!first && cursor > 0) args.push('--after', String(cursor));
           args.push('--limit', first ? '1' : '100', '--json');
-          const messages = array(await cli(args), 'duty messages');
+          const messages = array(await cli(args), 'team messages');
           if (first) {
-            state.dots[dot.id] = Math.max(0, ...messages.map(item => Number(item.id) || 0));
-            state.sent[dot.id] = (state.sent[dot.id] || []).filter(id => id > state.dots[dot.id]);
+            state.teams[team.id] = Math.max(0, ...messages.map(item => Number(item.id) || 0));
+            state.sent[team.id] = (state.sent[team.id] || []).filter(id => id > state.teams[team.id]);
             save();
             continue;
           }
           for (const item of messages) {
-            if (Number(item.id) <= state.dots[dot.id]) continue;
+            if (Number(item.id) <= state.teams[team.id]) continue;
             if (item.direction === 'out') {
-              room.append({ thread: dotThread(dot), at: item.at, author: dot.name, author_kind: 'dot', text: String(item.text || ''), kind: item.kind });
-              if (thinking.delete(dot.id)) emitPresence();
+              room.append({ thread: teamThread(team), at: item.at, author: team.name, author_kind: 'team', text: String(item.text || ''), kind: item.kind });
+              if (thinking.delete(team.id)) emitPresence();
             } else if (item.direction === 'in') {
-              const sent = state.sent[dot.id] || [];
-              if (sent.includes(Number(item.id))) state.sent[dot.id] = sent.filter(id => id !== Number(item.id));
-              else room.append({ thread: dotThread(dot), at: item.at, author: item.author == null ? 'User' : humanAuthor(item.author),
+              const sent = state.sent[team.id] || [];
+              if (sent.includes(Number(item.id))) state.sent[team.id] = sent.filter(id => id !== Number(item.id));
+              else room.append({ thread: teamThread(team), at: item.at, author: item.author == null ? 'User' : humanAuthor(item.author),
                 author_kind: 'human', ...(item.author == null ? { via: 'other' } : {}), text: String(item.text || ''), kind: item.kind });
             }
-            state.dots[dot.id] = Number(item.id);
+            state.teams[team.id] = Number(item.id);
             save();
           }
         } catch (error) {
-          log(`Chat dots: ${dot.name}: ${error.message}`);
+          log(`Chat teams: ${team.name}: ${error.message}`);
         }
       }
     } finally { polling = false; }
@@ -186,21 +221,22 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
     pollingRounds = true;
     const polledAt = now();
     try {
-      const args = ['duty', 'runs'];
+      const args = ['task', 'runs'];
       if (lastRoundPoll !== undefined) args.push('--changed-since', new Date(Math.max(0, lastRoundPoll - 5000)).toISOString());
       args.push('--limit', lastRoundPoll === undefined ? '30' : '200', '--json');
-      const rounds = array(await cli(args), 'duty runs');
+      const rounds = array(await cli(args), 'task runs');
       let changed = false;
       for (const item of rounds) {
-        if (!Number.isSafeInteger(item.id) || !item.duty) continue;
-        const thread = item.dot?.id ? `dot:${item.dot.id}` : mainId();
-        const author = item.duty.role === 'home' ? `${item.dot?.name || 'General'} round` : String(item.duty.title || 'Duty');
+        if (!Number.isSafeInteger(item.id)) continue;
+        const thread = item.team?.id ? `team:${item.team.id}` : mainId();
+        const author = item.kind === 'team' ? `${item.team?.name || 'General'} round` :
+          item.kind === 'member' ? `${item.member?.name || item.name} shift` : String(item.task?.title || item.name || 'Task');
         const key = `round:${item.id}`;
         const previous = room.getByKey(key);
         const message = room.append({ key, thread, at: item.started_at, author, author_kind: 'round',
           text: String(item.summary || ''), round: { id: item.id, status: item.status, started_at: item.started_at,
-            finished_at: item.finished_at, summary: String(item.summary || ''), actions: Array.isArray(item.actions) ? item.actions.map(String) : [],
-            persona: item.duty.persona ?? null, model: item.model ?? null, deep: Boolean(item.deep), role: item.duty.role } });
+            ended_at: item.ended_at, summary: String(item.summary || ''), actions: Array.isArray(item.actions) ? item.actions.map(String) : [],
+            persona: item.task?.persona ?? item.member?.name ?? null, model: item.model ?? null, deep: Boolean(item.deep), role: item.kind } });
         if (previous !== message) changed = true;
       }
       lastRoundPoll = polledAt;
@@ -209,7 +245,7 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
   };
   const handleEvent = async event => {
     if (!event || !Number.isInteger(event.id) || event.id <= state.eventId) return;
-    if (event.direction === 'out' && typeof event.notify === 'string' && !event.notify.startsWith('duty:'))
+    if (event.direction === 'out' && typeof event.notify === 'string' && !/^(task|team|member):/.test(event.notify))
       state.sessions[event.notify] = event.at || new Date(now()).toISOString();
     if (event.direction !== 'out' || !Number.isInteger(event.run_id) || !['started', 'question', 'blocked', 'finished'].includes(event.kind)) {
       state.eventId = event.id; save(); emitThreads(); return;
@@ -225,8 +261,8 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
     }
     const notify = typeof event.notify === 'string' ? event.notify : null;
     const thread = state.runs[id]?.thread || pending?.thread ||
-      (event.dot?.id ? `dot:${event.dot.id}` : null) ||
-      (notify && !notify.startsWith('duty:') ? sessionThread(notify) : mainId());
+      (event.team?.id ? `team:${event.team.id}` : null) ||
+      (notify && !/^(task|team|member):/.test(notify) ? sessionThread(notify) : mainId());
     if (thread?.startsWith('session:')) state.sessions[thread.slice(8)] = event.at || new Date(now()).toISOString();
     if (event.kind === 'started') state.runs[id] = { persona, working: true, started: event.at, requestedBy: pending?.requestedBy, thread };
     else if (event.kind === 'finished') state.runs[id] = { ...(state.runs[id] || { persona }), working: false, thread };
@@ -270,41 +306,57 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
   };
   const start = async () => {
     await refresh();
-    await pollDots();
+    if (migratedLegacyState) {
+      for (const team of teams) {
+        const messages = array(await cli(['team', 'messages', team.id, '--limit', '1', '--json']), 'team messages');
+        state.teams[team.id] = Math.max(0, ...messages.map(item => Number(item.id) || 0));
+        state.sent[team.id] = (state.sent[team.id] || []).filter(id => id > state.teams[team.id]);
+      }
+      save();
+    }
+    await pollTeams();
     await pollRounds();
-    pollTimer = setInterval(() => { pollDots().catch(error => log(`Chat dots: ${error.message}`)); }, 2000);
+    pollTimer = setInterval(() => { pollTeams().catch(error => log(`Chat teams: ${error.message}`)); }, 2000);
     roundTimer = setInterval(() => { pollRounds().catch(error => log(`Chat rounds: ${error.message}`)); }, 5000);
     watchEvents().catch(error => log(`Chat events: ${error.message}`));
   };
-  const changeDot = async (ref, action, author) => {
-    const dot = typeof ref === 'string' && ref.trim() ? resolveDefaultDot(dots, ref).dot : null;
-    if (!dot) throw Object.assign(new Error('Dot not found.'), { status: 404 });
-    JSON.parse(await cli(['dot', action, dot.id, '--json']));
+  const changeTeam = async (ref, action, author) => {
+    const team = typeof ref === 'string' && ref.trim() ? resolveDefaultTeam(teams, ref).team : null;
+    if (!team) throw Object.assign(new Error('Team not found.'), { status: 404 });
+    JSON.parse(await cli(['team', action, team.id, '--json']));
     await refresh();
-    if (action === 'pause' && thinking.delete(dot.id)) emitPresence();
-    room.append({ thread: dotThread(dot), author: 'Chat', author_kind: 'system', text: `${dot.name} ${action === 'pause' ? 'paused' : 'resumed'} by ${humanAuthor(author)}` });
-    return threads().find(item => item.id === dotThread(dot));
+    if (action === 'pause' && thinking.delete(team.id)) emitPresence();
+    room.append({ thread: teamThread(team), author: 'Chat', author_kind: 'system', text: `${team.name} ${action === 'pause' ? 'paused' : 'resumed'} by ${humanAuthor(author)}` });
+    return threads().find(item => item.id === teamThread(team));
   };
   return {
     start, stop() { stopped = true; clearInterval(pollTimer); clearInterval(roundTimer); clearTimeout(backoffTimer); backoffResolve?.(); follower?.kill(); },
-    refresh, pollDots, pollRounds, handleEvent, watchEvents, presence, threads, mainId,
+    refresh, pollTeams, pollRounds, handleEvent, watchEvents, presence, threads, mainId,
     onPresence(listener) { presenceListeners.add(listener); return () => presenceListeners.delete(listener); },
     onThreads(listener) { threadListeners.add(listener); return () => threadListeners.delete(listener); },
-    members() { expireThinking(); return { dots, personas, runs: Object.entries(state.runs).slice(-50).map(([id, run]) => ({ run_id: Number(id), name: `${run.persona} #${id}`, working: Boolean(run.working), thread: run.thread || mainId() })), ...presence() }; },
-    async addDot(name) {
-      const dot = JSON.parse(await cli(['dot', 'add', name, '--json']));
+    members() { expireThinking(); return { teams, personas, runs: Object.entries(state.runs).slice(-50).map(([id, run]) => ({ run_id: Number(id), name: `${run.persona} #${id}`, working: Boolean(run.working), thread: run.thread || mainId() })), ...presence() }; },
+    async addTeam(name, goal = '') {
+      const team = JSON.parse(await cli(['team', 'add', name, ...(goal ? ['--goal', goal] : []), '--json']));
       await refresh();
-      if (!dots.some(item => item.id === dot.id)) { dots.push(dot); emitThreads(); }
-      return threads().find(item => item.id === dotThread(dot));
+      if (!teams.some(item => item.id === team.id)) { teams.push(team); emitThreads(); }
+      return threads().find(item => item.id === teamThread(team));
     },
-    pauseDot(ref, author) { return changeDot(ref, 'pause', author); },
-    resumeDot(ref, author) { return changeDot(ref, 'resume', author); },
+    pauseTeam(ref, author) { return changeTeam(ref, 'pause', author); },
+    resumeTeam(ref, author) { return changeTeam(ref, 'resume', author); },
+    async decideProposal(teamId, proposalId, action) {
+      const team = teams.find(item => item.id === teamId);
+      if (!team) throw Object.assign(new Error('Team not found.'), { status: 404 });
+      if (!team.proposals.some(item => item.id === proposalId)) throw Object.assign(new Error('Proposal not found in this team.'), { status: 404 });
+      await cli(['proposal', action, String(proposalId), '--json']);
+      await refresh();
+      return threads().find(item => item.id === teamThread(team));
+    },
     async postHuman(author, text, thread, replyTo) {
       if (!threads().some(item => item.id === thread)) throw Object.assign(new Error('Thread not found.'), { status: 400 });
       const reply = replyTo ? room.get(replyTo) : undefined;
       if (replyTo && (!reply || normalizedThread(reply) !== thread)) throw Object.assign(new Error('Reply target not found in this thread.'), { status: 400 });
-      const plan = routeMessage({ message: { author: humanAuthor(author), author_kind: 'human', text }, reply, dots, personas,
-        threadDot: dots.find(dot => dotThread(dot) === thread), session: thread.startsWith('session:') });
+      const plan = routeMessage({ message: { author: humanAuthor(author), author_kind: 'human', text }, reply, teams, personas,
+        threadTeam: teams.find(team => teamThread(team) === thread), session: thread.startsWith('session:') });
       if (plan.error) throw Object.assign(new Error(plan.error), { status: 400 });
       if (thread.startsWith('session:') && plan.actions.some(action => action.type !== 'run' || state.runs[action.runId]?.thread !== thread))
         throw Object.assign(new Error('Agent is not in this session.'), { status: 400 });

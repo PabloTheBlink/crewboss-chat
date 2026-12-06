@@ -24,7 +24,7 @@ export function loadSettings({ env = process.env, cwd = process.cwd(), fileSyste
   const port = Number(get('CHAT_PORT') || 8790);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('CHAT_PORT must be a port number from 1 to 65535.');
   return {
-    port, allowedUsers, dot: get('CREWBOSS_DOT')?.trim() || undefined,
+    port, allowedUsers, team: get('CREWBOSS_TEAM')?.trim() || undefined,
     bin: get('CREWBOSS_BIN') || 'crewboss', config: get('CREWBOSS_CONFIG') || undefined,
     cwd, statePath: `${cwd}/.crewboss/chat/state.json`, roomPath: `${cwd}/.crewboss/chat/room.jsonl`,
   };

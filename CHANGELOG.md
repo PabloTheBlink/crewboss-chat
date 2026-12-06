@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- Require crewboss 0.4 and replace dot/duty calls with team messages and task rounds.
+- Show team goals, metric trend, member work today, pending questions, and role proposals in each team thread.
+- Add approve and reject actions for pending role proposals and allow setting a goal when creating a team.
+- Rename the mod HTTP routes and configuration to team concepts.
+
 ## 0.5.0
 
 - Requires a crewboss with `dot pause|resume` and `paused_at` in `dot list --json`.

@@ -6,8 +6,8 @@ import { createRoom } from '../src/room.js';
 import { createBridge } from '../src/bridge.js';
 import { loadSettings } from '../src/settings.js';
 
-const dot = { id: 'dot1', name: 'Nova', home_duty_id: 'home1', status: 'Working', status_at: '2026-01-01T00:00:00Z' };
-const scout = { id: 'dot2', name: 'Scout', home_duty_id: 'home2', status: null, status_at: null, paused_at: null };
+const team = { id: 'team1', name: 'Nova', status: 'Working', status_at: '2026-01-01T00:00:00Z' };
+const scout = { id: 'team2', name: 'Scout', status: null, status_at: null, paused_at: null };
 class Emitter {
   listeners = new Map();
   on(name, callback) { this.listeners.set(name, [...(this.listeners.get(name) || []), callback]); return this; }
@@ -31,7 +31,7 @@ function request(server, { url = '/', method = 'GET', headers = {}, body } = {})
   if (body !== undefined) queueMicrotask(() => { req.emit('data', Buffer.from(body)); req.emit('end'); });
   return { req, res, done };
 }
-async function fixture({ dots = [dot], existingRoom } = {}) {
+async function fixture({ teams = [team], existingRoom, teamViews = {}, todayRuns = [] } = {}) {
   const cwd = fs.mkdtempSync('/tmp/crewboss-chat-http-');
   const settings = { cwd, bin: 'fake-crewboss', allowedUsers: ['guest'], statePath: `${cwd}/.crewboss/chat/state.json`, roomPath: `${cwd}/.crewboss/chat/room.jsonl` };
   if (existingRoom) { fs.mkdirSync(`${cwd}/.crewboss/chat`, { recursive: true }); fs.writeFileSync(settings.roomPath, existingRoom); }
@@ -39,13 +39,20 @@ async function fixture({ dots = [dot], existingRoom } = {}) {
   const calls = [];
   const cli = async args => {
     calls.push(args);
-    if (args[0] === 'dot' && args[1] === 'list') return JSON.stringify(dots);
-    if (args[0] === 'dot' && args[1] === 'add') { const added = { id: 'dot3', name: args[2], home_duty_id: 'home3' }; dots.push(added); return JSON.stringify(added); }
-    if (args[0] === 'dot' && ['pause', 'resume'].includes(args[1])) {
-      const current = dots.find(item => item.id === args[2]);
+    if (args[0] === 'team' && args[1] === 'list') return JSON.stringify(teams);
+    if (args[0] === 'team' && args[1] === 'add') { const added = { id: 'team3', name: args[2] }; teams.push(added); return JSON.stringify(added); }
+    if (args[0] === 'team' && ['pause', 'resume'].includes(args[1])) {
+      const current = teams.find(item => item.id === args[2]);
       current.paused_at = args[1] === 'pause' ? '2026-12-06T12:00:00Z' : null;
       return JSON.stringify(current);
     }
+    if (args[0] === 'team' && args[1] === 'say') return JSON.stringify({ id: 9000 });
+    if (args[0] === 'team' && args[1] === 'show') return JSON.stringify({ ...teams.find(item => item.id === args[2]), members: [], tasks: [], watches: [], messages: [], proposals: [], ...teamViews[args[2]] });
+    if (args[0] === 'proposal') {
+      for (const view of Object.values(teamViews)) view.proposals = (view.proposals || []).filter(item => item.id !== Number(args[2]));
+      return JSON.stringify({ id: Number(args[2]), status: args[1] === 'approve' ? 'approved' : 'rejected' });
+    }
+    if (args[0] === 'task' && args[1] === 'runs') return JSON.stringify(todayRuns);
     if (args[0] === 'personas') return '[]';
     return '';
   };
@@ -69,19 +76,19 @@ test('server rejects wrong content type and cross-origin POST', async () => {
   assert.equal((await request(server, { url: '/api/messages', method: 'POST', headers: { ...auth, 'content-type': 'application/json', origin: 'https://different-host' }, body: '{}' }).done).status, 403);
 });
 
-test('server POST stores a human message and routes it to the dot', async () => {
+test('server POST stores a human message and routes it to the team', async () => {
   const { server, room, calls } = await fixture();
-  const response = await request(server, { url: '/api/messages', method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ thread: 'dot:dot1', text: 'Hello' }) }).done;
+  const response = await request(server, { url: '/api/messages', method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ thread: 'team:team1', text: 'Hello' }) }).done;
   assert.equal(response.status, 201);
   assert.equal(room.get(1).author, 'Guest');
-  assert.deepEqual(calls.at(-1), ['dot', 'say', 'Nova', 'Hello', '--author', 'Guest', '--json']);
+  assert.deepEqual(calls.at(-1), ['team', 'say', 'Nova', 'Hello', '--author', 'Guest', '--json']);
 });
 
 test('server GET after returns only newer messages', async () => {
   const { server, room } = await fixture();
-  room.append({ thread: 'dot:dot1', author: 'Guest', author_kind: 'human', text: 'first' });
-  room.append({ thread: 'dot:dot1', author: 'Guest', author_kind: 'human', text: 'second' });
-  const response = await request(server, { url: '/api/messages?thread=dot%3Adot1&after=1&limit=5', headers: auth }).done;
+  room.append({ thread: 'team:team1', author: 'Guest', author_kind: 'human', text: 'first' });
+  room.append({ thread: 'team:team1', author: 'Guest', author_kind: 'human', text: 'second' });
+  const response = await request(server, { url: '/api/messages?thread=team%3Ateam1&after=1&limit=5', headers: auth }).done;
   assert.deepEqual(response.json.map(item => item.text), ['second']);
 });
 
@@ -89,7 +96,7 @@ test('server SSE sends newly appended room messages', async () => {
   const { server, room } = await fixture();
   const stream = request(server, { url: '/api/stream?after=0', headers: auth });
   assert.equal(stream.res.status, 200);
-  room.append({ thread: 'dot:dot1', author: 'Nova', author_kind: 'dot', text: 'hello' });
+  room.append({ thread: 'team:team1', author: 'Nova', author_kind: 'team', text: 'hello' });
   assert.match(stream.res.text, /"text":"hello"/);
   stream.res.emit('close');
 });
@@ -101,59 +108,99 @@ test('settings refuse startup without CHAT_ALLOWED_USERS', () => {
 
 test('settings use workspace env with process env precedence', () => {
   const cwd = fs.mkdtempSync('/tmp/crewboss-chat-settings-');
-  fs.writeFileSync(`${cwd}/.env`, 'CHAT_ALLOWED_USERS=first\nCHAT_PORT=9000\nCREWBOSS_DOT=Nova\n');
+  fs.writeFileSync(`${cwd}/.env`, 'CHAT_ALLOWED_USERS=first\nCHAT_PORT=9000\nCREWBOSS_TEAM=Nova\n');
   const value = loadSettings({ cwd, env: { CHAT_ALLOWED_USERS: 'second', CREWBOSS_CONFIG: '/tmp/config.json' } });
   assert.deepEqual(value.allowedUsers, ['second']);
   assert.equal(value.port, 9000);
-  assert.equal(value.dot, 'Nova');
+  assert.equal(value.team, 'Nova');
   assert.equal(value.config, '/tmp/config.json');
 });
 
 test('GET threads lists General first and includes status, last message, and activity fields', async () => {
-  const { server, room, bridge } = await fixture({ dots: [dot, scout] });
-  room.append({ thread: 'dot:dot2', at: '2026-12-04T11:00:00Z', author: 'Scout', text: 'x'.repeat(130) });
+  const { server, room, bridge } = await fixture({ teams: [team, scout] });
+  room.append({ thread: 'team:team2', at: '2026-12-04T11:00:00Z', author: 'Scout', text: 'x'.repeat(130) });
   const response = await request(server, { url: '/api/threads', headers: auth }).done;
   assert.equal(response.status, 200);
-  assert.deepEqual(response.json.map(item => item.id), ['dot:dot1', 'dot:dot2']);
+  assert.deepEqual(response.json.map(item => item.id), ['team:team1', 'team:team2']);
   assert.equal(response.json[0].title, 'General');
   assert.equal(response.json[0].subtitle, 'Nova');
   assert.equal(response.json[0].status, 'Working');
   assert.equal(response.json[0].paused, false);
   assert.equal(response.json[0].paused_at, null);
-  assert.deepEqual(Object.keys(response.json[0]).sort(), ['id','kind','last_message','main','paused','paused_at','rounds_running','status','status_at','subtitle','thinking','title','working_runs'].sort());
+  assert.deepEqual(Object.keys(response.json[0]).sort(), ['header','id','kind','last_message','main','paused','paused_at','rounds_running','status','status_at','subtitle','thinking','title','working_runs'].sort());
   assert.equal(response.json[1].last_message.text.length, 120);
   assert.equal(bridge.threads()[1].main, false);
 });
 
+test('team thread header includes goal, metric trend, member work today, questions, and role proposals', async () => {
+  const ended = new Date().toISOString();
+  const { server, calls } = await fixture({ teamViews: { team1: {
+    goal: 'Improve reliability', members: [{ id: 'm1', name: 'Alex', role: 'ops', lead: true }],
+    watches: [{ name: 'Uptime', metric: true, last_output: '99.9%', previous_output: '99.8%' }],
+    tasks: [{ title: 'Review alerts', awaiting_reply: true, waiting_question: { text: 'Which threshold?' } }],
+    messages: [{ id: 8, direction: 'out', kind: 'question', text: 'Ship today?' }],
+    proposals: [{ id: 7, member_id: 'm1', member_name: 'Alex', text: 'Updated role' }],
+  } }, todayRuns: [{ id: 50, kind: 'member', member: { id: 'm1', name: 'Alex' }, team: { id: 'team1' }, ended_at: ended, summary: 'Reviewed alerts', status: 'ok', task: null }] });
+  const response = await request(server, { url: '/api/threads', headers: auth }).done;
+  const header = response.json[0].header;
+  assert.equal(header.goal, 'Improve reliability');
+  assert.deepEqual(header.metric, { name: 'Uptime', latest: '99.9%', previous: '99.8%' });
+  assert.deepEqual(header.members[0].today, [{ id: 50, summary: 'Reviewed alerts', status: 'ok', task: null }]);
+  assert.deepEqual(header.questions.map(item => item.text), ['Ship today?', 'Which threshold?']);
+  assert.deepEqual(header.proposals.map(item => item.id), [7]);
+  assert.ok(calls.some(args => args[0] === 'team' && args[1] === 'show'));
+  assert.ok(calls.some(args => args[0] === 'task' && args[1] === 'runs' && args.includes('--changed-since')));
+});
+
+test('proposal approve and reject require team ownership and refresh pending proposals', async () => {
+  const proposals = [{ id: 7, member_id: 'm1', text: 'Improve role' }, { id: 8, member_id: 'm1', text: 'Another role' }];
+  const { server, calls } = await fixture({ teamViews: { team1: { proposals } } });
+  const headers = { ...auth, 'content-type': 'application/json' };
+  const post = (id, action, teamId = 'team1') => request(server, {
+    url: `/api/teams/${teamId}/proposals/${id}/${action}`, method: 'POST', headers, body: '{}',
+  }).done;
+  assert.equal((await post(7, 'approve', 'missing')).status, 404);
+  assert.equal((await post(99, 'approve')).status, 404);
+  const approved = await post(7, 'approve');
+  assert.equal(approved.status, 200);
+  assert.deepEqual(approved.json.header.proposals.map(item => item.id), [8]);
+  const rejected = await post(8, 'reject');
+  assert.equal(rejected.status, 200);
+  assert.deepEqual(rejected.json.header.proposals, []);
+  assert.deepEqual(calls.filter(args => args[0] === 'proposal'), [
+    ['proposal', 'approve', '7', '--json'], ['proposal', 'reject', '8', '--json'],
+  ]);
+});
+
 test('GET messages filters by thread and reads old room lines as General', async () => {
   const old = JSON.stringify({ id: 1, at: '2026-12-04T10:00:00Z', author: 'Old', text: 'legacy' }) + '\n';
-  const { server, room } = await fixture({ dots: [dot, scout], existingRoom: old });
-  room.append({ thread: 'dot:dot2', author: 'Scout', text: 'scout' });
-  const general = await request(server, { url: '/api/messages?thread=dot%3Adot1', headers: auth }).done;
-  const other = await request(server, { url: '/api/messages?thread=dot%3Adot2', headers: auth }).done;
+  const { server, room } = await fixture({ teams: [team, scout], existingRoom: old });
+  room.append({ thread: 'team:team2', author: 'Scout', text: 'scout' });
+  const general = await request(server, { url: '/api/messages?thread=team%3Ateam1', headers: auth }).done;
+  const other = await request(server, { url: '/api/messages?thread=team%3Ateam2', headers: auth }).done;
   assert.deepEqual(general.json.map(item => item.text), ['legacy']);
-  assert.equal(general.json[0].thread, 'dot:dot1');
+  assert.equal(general.json[0].thread, 'team:team1');
   assert.deepEqual(other.json.map(item => item.text), ['scout']);
   assert.equal((await request(server, { url: '/api/messages', headers: auth }).done).status, 400);
 });
 
-test('POST dots validates name and calls dot add with JSON', async () => {
+test('POST teams validates name and calls team add with JSON', async () => {
   const { server, calls } = await fixture();
   const headers = { ...auth, 'content-type': 'application/json' };
   for (const name of ['', 'bad!', 'x'.repeat(41)]) {
-    const response = await request(server, { url: '/api/dots', method: 'POST', headers, body: JSON.stringify({ name }) }).done;
+    const response = await request(server, { url: '/api/teams', method: 'POST', headers, body: JSON.stringify({ name }) }).done;
     assert.equal(response.status, 400);
   }
-  const response = await request(server, { url: '/api/dots', method: 'POST', headers, body: JSON.stringify({ name: 'New Dot' }) }).done;
+  const response = await request(server, { url: '/api/teams', method: 'POST', headers, body: JSON.stringify({ name: 'New Team', goal: 'Improve quality' }) }).done;
   assert.equal(response.status, 201);
-  assert.equal(response.json.id, 'dot:dot3');
-  assert.deepEqual(calls.find(args => args[0] === 'dot' && args[1] === 'add'), ['dot', 'add', 'New Dot', '--json']);
+  assert.equal(response.json.id, 'team:team3');
+  assert.deepEqual(calls.find(args => args[0] === 'team' && args[1] === 'add'), ['team', 'add', 'New Team', '--goal', 'Improve quality', '--json']);
 });
 
-test('POST dot pause and resume update thread status and append system messages', async () => {
-  const { server, room, calls } = await fixture({ dots: [{ ...dot, status: 'Working', paused_at: null }] });
+test('POST team pause and resume update thread status and append system messages', async () => {
+  const { server, room, calls } = await fixture({ teams: [{ ...team, status: 'Working', paused_at: null }] });
   const headers = { ...auth, 'content-type': 'application/json' };
-  const post = action => request(server, { url: `/api/dots/dot1/${action}`, method: 'POST', headers, body: '{}' }).done;
+  const post = action => request(server, { url: `/api/teams/team1/${action}`, method: 'POST', headers, body: '{}' }).done;
   const paused = await post('pause');
   assert.equal(paused.status, 200);
   assert.equal(paused.json.status, 'Working');
@@ -163,30 +210,30 @@ test('POST dot pause and resume update thread status and append system messages'
   assert.equal(listedPaused.status, 'Working');
   assert.equal(listedPaused.paused, true);
   assert.equal(room.get(1).text, 'Nova paused by Guest');
-  const sent = await request(server, { url: '/api/messages', method: 'POST', headers, body: JSON.stringify({ thread: 'dot:dot1', text: 'Read later' }) }).done;
+  const sent = await request(server, { url: '/api/messages', method: 'POST', headers, body: JSON.stringify({ thread: 'team:team1', text: 'Read later' }) }).done;
   assert.equal(sent.status, 201);
-  assert.deepEqual(calls.at(-1), ['dot', 'say', 'Nova', 'Read later', '--author', 'Guest', '--json']);
+  assert.deepEqual(calls.at(-1), ['team', 'say', 'Nova', 'Read later', '--author', 'Guest', '--json']);
   const resumed = await post('resume');
   assert.equal(resumed.status, 200);
   assert.equal(resumed.json.status, 'Working');
   assert.equal(resumed.json.paused, false);
   assert.equal(resumed.json.paused_at, null);
   assert.equal(room.get(room.latest()).text, 'Nova resumed by Guest');
-  assert.deepEqual(calls.filter(args => args[0] === 'dot' && ['pause', 'resume'].includes(args[1])), [
-    ['dot', 'pause', 'dot1', '--json'], ['dot', 'resume', 'dot1', '--json'],
+  assert.deepEqual(calls.filter(args => args[0] === 'team' && ['pause', 'resume'].includes(args[1])), [
+    ['team', 'pause', 'team1', '--json'], ['team', 'resume', 'team1', '--json'],
   ]);
 });
 
-test('POST dot actions reject unknown IDs and invalid requests', async () => {
-  const { server, room, calls } = await fixture({ dots: [{ ...dot, status: 'Working', paused_at: null }] });
+test('POST team actions reject unknown IDs and invalid requests', async () => {
+  const { server, room, calls } = await fixture({ teams: [{ ...team, status: 'Working', paused_at: null }] });
   const headers = { ...auth, 'content-type': 'application/json' };
   for (const action of ['pause', 'resume']) {
-    const unknown = await request(server, { url: `/api/dots/missing/${action}`, method: 'POST', headers, body: '{}' }).done;
+    const unknown = await request(server, { url: `/api/teams/missing/${action}`, method: 'POST', headers, body: '{}' }).done;
     assert.equal(unknown.status, 404);
-    assert.equal((await request(server, { url: `/api/dots/dot1/${action}`, method: 'POST', body: '{}' }).done).status, 403);
-    assert.equal((await request(server, { url: `/api/dots/dot1/${action}`, method: 'POST', headers: auth, body: '{}' }).done).status, 415);
-    assert.equal((await request(server, { url: `/api/dots/dot1/${action}`, method: 'POST', headers: { ...headers, origin: 'https://other.invalid' }, body: '{}' }).done).status, 403);
-    assert.equal((await request(server, { url: `/api/dots/dot1/${action}`, method: 'POST', headers, body: '{"unexpected":true}' }).done).status, 400);
+    assert.equal((await request(server, { url: `/api/teams/team1/${action}`, method: 'POST', body: '{}' }).done).status, 403);
+    assert.equal((await request(server, { url: `/api/teams/team1/${action}`, method: 'POST', headers: auth, body: '{}' }).done).status, 415);
+    assert.equal((await request(server, { url: `/api/teams/team1/${action}`, method: 'POST', headers: { ...headers, origin: 'https://other.invalid' }, body: '{}' }).done).status, 403);
+    assert.equal((await request(server, { url: `/api/teams/team1/${action}`, method: 'POST', headers, body: '{"unexpected":true}' }).done).status, 400);
   }
   assert.equal(calls.some(args => ['pause', 'resume'].includes(args[1])), false);
   assert.equal(room.latest(), 0);
@@ -195,9 +242,9 @@ test('POST dot actions reject unknown IDs and invalid requests', async () => {
 test('SSE sends thread updates and every new message with its thread', async () => {
   const { server, room } = await fixture();
   const stream = request(server, { url: '/api/stream', headers: auth });
-  room.append({ thread: 'dot:dot1', author: 'Nova', text: 'hello' });
+  room.append({ thread: 'team:team1', author: 'Nova', text: 'hello' });
   assert.match(stream.res.text, /event: threads/);
-  assert.match(stream.res.text, /"thread":"dot:dot1"/);
+  assert.match(stream.res.text, /"thread":"team:team1"/);
   stream.res.emit('close');
 });
 
@@ -213,9 +260,9 @@ test('POST messages rejects plain session text but accepts a reply to its agent'
   assert.deepEqual(calls.at(-1), ['say', '50', 'Use A']);
 });
 
-test('SSE threads event updates when a dot status changes', async () => {
-  const changing = { ...dot };
-  const { server, bridge } = await fixture({ dots: [changing] });
+test('SSE threads event updates when a team status changes', async () => {
+  const changing = { ...team };
+  const { server, bridge } = await fixture({ teams: [changing] });
   const stream = request(server, { url: '/api/stream', headers: auth });
   changing.status = 'Ready for review';
   changing.paused_at = '2026-12-06T12:00:00Z';
@@ -228,15 +275,15 @@ test('SSE threads event updates when a dot status changes', async () => {
 test('skipped rounds stay in the messages API and a round update streams with the same id', async () => {
   const { server, room } = await fixture();
   const stream = request(server, { url: '/api/stream?after=0', headers: auth });
-  const skipped = room.append({ key: 'round:1', thread: 'dot:dot1', author: 'Nova round', author_kind: 'round', text: '',
+  const skipped = room.append({ key: 'round:1', thread: 'team:team1', author: 'Nova round', author_kind: 'round', text: '',
     round: { id: 1, status: 'skipped', summary: '', actions: [] } });
-  const first = room.append({ key: 'round:2', thread: 'dot:dot1', author: 'Improve traffic', author_kind: 'round', text: '',
+  const first = room.append({ key: 'round:2', thread: 'team:team1', author: 'Improve traffic', author_kind: 'round', text: '',
     round: { id: 2, status: 'running', summary: '', actions: [] } });
-  const updated = room.append({ key: 'round:2', thread: 'dot:dot1', author: 'Improve traffic', author_kind: 'round', text: 'Done',
+  const updated = room.append({ key: 'round:2', thread: 'team:team1', author: 'Improve traffic', author_kind: 'round', text: 'Done',
     round: { id: 2, status: 'ok', summary: 'Done', actions: ['Published report'] } });
-  room.append({ key: 'round:3', thread: 'dot:dot1', author: 'Nova round', author_kind: 'round', text: '',
+  room.append({ key: 'round:3', thread: 'team:team1', author: 'Nova round', author_kind: 'round', text: '',
     round: { id: 3, status: 'skipped', summary: '', actions: [] } });
-  const response = await request(server, { url: '/api/messages?thread=dot%3Adot1', headers: auth }).done;
+  const response = await request(server, { url: '/api/messages?thread=team%3Ateam1', headers: auth }).done;
   assert.equal(response.json.length, 3);
   assert.equal(response.json[0].id, skipped.id);
   assert.equal(response.json[0].round.status, 'skipped');

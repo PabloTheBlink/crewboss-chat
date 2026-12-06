@@ -89,19 +89,29 @@ export function createChatServer({ settings, room, bridge, fileSystem = fs } = {
         const message = await bridge.postHuman(author, body.text, body.thread, body.reply_to);
         return send(res, 201, message);
       }
-      if (req.method === 'POST' && url.pathname === '/api/dots') {
+      if (req.method === 'POST' && url.pathname === '/api/teams') {
         const body = await readJson(req);
         if (!body || typeof body.name !== 'string' || !/^[\p{L}\p{N} _-]{1,40}$/u.test(body.name) || !body.name.trim()) return send(res, 400, { error: 'Name must be 1 to 40 letters, digits, spaces, - or _.' });
-        return send(res, 201, await bridge.addDot(body.name.trim()));
+        if (body.goal !== undefined && (typeof body.goal !== 'string' || body.goal.length > 1000)) return send(res, 400, { error: 'Goal must be at most 1000 characters.' });
+        return send(res, 201, await bridge.addTeam(body.name.trim(), body.goal?.trim() || ''));
       }
-      const dotAction = /^\/api\/dots\/([^/]+)\/(pause|resume)$/.exec(url.pathname);
-      if (req.method === 'POST' && dotAction) {
+      const teamAction = /^\/api\/teams\/([^/]+)\/(pause|resume)$/.exec(url.pathname);
+      if (req.method === 'POST' && teamAction) {
         const body = await readJson(req);
         if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length) return send(res, 400, { error: 'Expected an empty JSON object.' });
         let id;
-        try { id = decodeURIComponent(dotAction[1]); } catch { return send(res, 400, { error: 'Invalid dot ID.' }); }
-        if (!id || id.includes('/')) return send(res, 400, { error: 'Invalid dot ID.' });
-        return send(res, 200, await bridge[dotAction[2] === 'pause' ? 'pauseDot' : 'resumeDot'](id, author));
+        try { id = decodeURIComponent(teamAction[1]); } catch { return send(res, 400, { error: 'Invalid team ID.' }); }
+        if (!id || id.includes('/')) return send(res, 400, { error: 'Invalid team ID.' });
+        return send(res, 200, await bridge[teamAction[2] === 'pause' ? 'pauseTeam' : 'resumeTeam'](id, author));
+      }
+      const proposalAction = /^\/api\/teams\/([^/]+)\/proposals\/([1-9]\d*)\/(approve|reject)$/.exec(url.pathname);
+      if (req.method === 'POST' && proposalAction) {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length) return send(res, 400, { error: 'Expected an empty JSON object.' });
+        let id;
+        try { id = decodeURIComponent(proposalAction[1]); } catch { return send(res, 400, { error: 'Invalid team ID.' }); }
+        if (!id || id.includes('/')) return send(res, 400, { error: 'Invalid team ID.' });
+        return send(res, 200, await bridge.decideProposal(id, Number(proposalAction[2]), proposalAction[3]));
       }
       return send(res, 404, { error: 'Not found.' });
     } catch (error) { send(res, error.status || (error.message === 'Reply target not found.' ? 400 : 500), { error: error.message }); }

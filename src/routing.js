@@ -1,7 +1,7 @@
-function mentions(text, dots, personas) {
+function mentions(text, teams, personas) {
   const matches = [];
   const candidates = [
-    ...dots.map(dot => ({ name: dot.name, type: 'dot', dot })),
+    ...teams.map(team => ({ name: team.name, type: 'team', team })),
     ...personas.map(persona => ({ name: persona.name, type: 'agent', persona })),
   ].filter(item => item.name);
   for (const candidate of candidates) {
@@ -28,27 +28,27 @@ function withoutMentions(text, found) {
   return result.replace(/[ \t]{2,}/g, ' ').trim();
 }
 
-export function resolveDefaultDot(dots, choice) {
+export function resolveDefaultTeam(teams, choice) {
   if (choice) {
-    const dot = dots.find(item => item.id?.toLowerCase() === choice.toLowerCase() || item.name?.toLowerCase() === choice.toLowerCase());
-    return dot ? { dot } : { reason: `CREWBOSS_DOT=${choice} does not match an available dot.` };
+    const team = teams.find(item => item.id?.toLowerCase() === choice.toLowerCase() || item.name?.toLowerCase() === choice.toLowerCase());
+    return team ? { team } : { reason: `CREWBOSS_TEAM=${choice} does not match an available team.` };
   }
-  if (dots.length === 1) return { dot: dots[0] };
-  return { reason: dots.length ? 'Multiple dots are available. Set CREWBOSS_DOT=<name or id> to choose General.' : 'No dot is available. Create one or set CREWBOSS_DOT=<name or id>.' };
+  if (teams.length === 1) return { team: teams[0] };
+  return { reason: teams.length ? 'Multiple teams are available. Set CREWBOSS_TEAM=<name or id> to choose General.' : 'No team is available. Create one or set CREWBOSS_TEAM=<name or id>.' };
 }
 
-export function routeMessage({ message, reply, dots = [], personas = [], threadDot, session = false }) {
+export function routeMessage({ message, reply, teams = [], personas = [], threadTeam, session = false }) {
   if (message.author_kind !== 'human') return { actions: [] };
-  const found = mentions(message.text, dots, personas);
+  const found = mentions(message.text, teams, personas);
   const text = withoutMentions(message.text, found);
   const run = found.find(item => item.type === 'run');
   if (run) return { actions: text ? [{ type: 'run', runId: run.runId, text }] : [] };
   if (reply?.author_kind === 'agent' && reply.run_id)
     return { actions: text ? [{ type: 'run', runId: Number(reply.run_id), text }] : [] };
   if (session) return { actions: [], error: 'Read-only: reply to an agent to answer it.' };
-  const dot = found.find(item => item.type === 'dot')?.dot;
-  if (dot) return { actions: text ? [{ type: 'dot', dot, text, crossThread: dot.id !== threadDot?.id }] : [] };
+  const team = found.find(item => item.type === 'team')?.team;
+  if (team) return { actions: text ? [{ type: 'team', team, text, crossThread: team.id !== threadTeam?.id }] : [] };
   const agent = found.find(item => item.type === 'agent')?.persona;
   if (agent) return { actions: text ? [{ type: 'agent', persona: agent.name, task: `${text}\n\n(Requested by ${message.author} in chat.)`, requestedBy: message.author }] : [] };
-  return threadDot ? { actions: [{ type: 'dot', dot: threadDot, text }] } : { actions: [], error: 'No dot is available for this thread.' };
+  return threadTeam ? { actions: [{ type: 'team', team: threadTeam, text }] } : { actions: [], error: 'No team is available for this thread.' };
 }

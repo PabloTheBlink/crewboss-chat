@@ -17,7 +17,8 @@ const presenceText = document.querySelector('#presence-text');
 const newMessagesBtn = document.querySelector('#new-messages');
 const newMessagesText = document.querySelector('#new-messages-text');
 const roundsToggle = document.querySelector('#show-rounds');
-const pauseDotButton = document.querySelector('#pause-dot');
+const pauseTeamButton = document.querySelector('#pause-team');
+const teamSummary = document.querySelector('#team-summary');
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -38,13 +39,13 @@ let lastId = 0;
 let lastVisibleId = 0;
 let lastRendered = null;
 let replyTo;
-let members = { dots: [], personas: [], runs: [] };
+let members = { teams: [], personas: [], runs: [] };
 let source;
 let retry = 1000;
 let historyLoaded = false;
 let unreadCount = 0;
 let activeSuggestionIndex = -1;
-let dotActionPending = null;
+let teamActionPending = null;
 
 async function json(url, options) {
   const response = await fetch(url, options);
@@ -139,7 +140,7 @@ function attachClampToggle(body, footer) {
 const clampCheckers = [];
 
 function roundDuration(round) {
-  const end = round.status === 'running' ? Date.now() : Date.parse(round.finished_at);
+  const end = round.status === 'running' ? Date.now() : Date.parse(round.ended_at);
   const minutes = Math.max(0, Math.floor((end - Date.parse(round.started_at)) / 60000));
   return minutes < 1 ? '<1 min' : `${minutes} min`;
 }
@@ -293,7 +294,7 @@ function render(message) {
       bubble.append(bodyEl);
     }
 
-    if (message.author_kind === 'dot' && message.kind === 'question') {
+    if (message.author_kind === 'team' && message.kind === 'question') {
       const choices = document.createElement('div');
       choices.className = 'choices';
       for (const word of ['Yes', 'No']) {
@@ -470,7 +471,7 @@ function autocomplete() {
   }
 
   const raw = [
-    ...(members.dots || []).map(dot => ({ value: `@${dot.name}`, type: 'dot' })),
+    ...(members.teams || []).map(team => ({ value: `@${team.name}`, type: 'team' })),
     ...(members.personas || []).map(persona => ({ value: `@${persona.name}`, type: 'agent' })),
     ...(members.runs || []).map(run => ({ value: `@${run.name.replace(' #', '#')}`, type: 'run' })),
   ];
@@ -598,7 +599,7 @@ function renderThreads() {
     const nameRow = document.createElement('span'); nameRow.className = 'thread-name-row';
     const name = document.createElement('strong'); name.textContent = thread.title;
     nameRow.append(name);
-    if (thread.kind === 'dot' && thread.paused) {
+    if (thread.kind === 'team' && thread.paused) {
       const paused = document.createElement('span'); paused.className = 'thread-paused'; paused.textContent = 'Paused';
       nameRow.append(paused);
     }
@@ -630,40 +631,82 @@ function updateComposer() {
   input.disabled = locked;
   input.placeholder = selected?.kind === 'session' && !replyTo ? 'Reply to an agent to answer' : 'Message… Use @ to mention';
   sessionNote.hidden = selected?.kind !== 'session';
-  pausedNote.hidden = selected?.kind !== 'dot' || !selected.paused;
+  pausedNote.hidden = selected?.kind !== 'team' || !selected.paused;
   resizeInput();
 }
 function updateHeader() {
   const selected = threads.find(item => item.id === activeThread);
   title.textContent = selected?.title || 'Select a thread';
   subtitle.textContent = selected?.main ? [selected.subtitle, selected.status].filter(Boolean).join(' · ') : selected?.status || selected?.subtitle || '';
-  subtitle.classList.toggle('paused', selected?.kind === 'dot' && selected.paused);
-  roundsToggle.hidden = !selected || selected.kind !== 'dot';
-  pauseDotButton.hidden = !selected || selected.kind !== 'dot';
-  if (selected?.kind === 'dot') {
+  subtitle.classList.toggle('paused', selected?.kind === 'team' && selected.paused);
+  roundsToggle.hidden = !selected || selected.kind !== 'team';
+  pauseTeamButton.hidden = !selected || selected.kind !== 'team';
+  if (selected?.kind === 'team') {
     const paused = selected.paused;
     const name = selected.main ? selected.subtitle : selected.title;
-    pauseDotButton.textContent = paused ? 'Resume' : 'Pause';
-    pauseDotButton.setAttribute('aria-label', `${paused ? 'Resume' : 'Pause'} ${name}`);
-    pauseDotButton.disabled = Boolean(dotActionPending);
+    pauseTeamButton.textContent = paused ? 'Resume' : 'Pause';
+    pauseTeamButton.setAttribute('aria-label', `${paused ? 'Resume' : 'Pause'} ${name}`);
+    pauseTeamButton.disabled = Boolean(teamActionPending);
   }
+  renderTeamSummary(selected);
   updateComposer();
 }
-pauseDotButton.addEventListener('click', async () => {
+function renderTeamSummary(thread) {
+  teamSummary.replaceChildren();
+  teamSummary.hidden = thread?.kind !== 'team';
+  if (teamSummary.hidden) return;
+  const data = thread.header || {};
+  const line = (label, value) => {
+    const row = document.createElement('p');
+    const strong = document.createElement('strong'); strong.textContent = `${label}: `;
+    row.append(strong, document.createTextNode(value));
+    teamSummary.append(row);
+  };
+  line('Goal', data.goal || 'No goal set');
+  if (data.metric) line(data.metric.name || 'Metric', `${data.metric.latest ?? 'No value yet'} · previous ${data.metric.previous ?? 'none'}`);
+  else line('Metric', 'None');
+  for (const member of data.members || []) {
+    const work = (member.today || []).map(run => run.summary || run.task || run.status).filter(Boolean).join('; ');
+    line(`${member.name}${member.lead ? ' (lead)' : ''}${member.role ? ` · ${member.role}` : ''}`, work || 'No completed work today');
+  }
+  for (const question of data.questions || []) line('Question', `${question.task ? `${question.task}: ` : ''}${question.text}`);
+  for (const proposal of data.proposals || []) {
+    const row = document.createElement('p');
+    const label = document.createElement('strong'); label.textContent = `Role proposal #${proposal.id} · ${proposal.member_name || proposal.member_id}: `;
+    row.append(label, document.createTextNode(proposal.text.slice(0, 160)));
+    for (const action of ['approve', 'reject']) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.textContent = action === 'approve' ? 'Approve' : 'Reject';
+      button.addEventListener('click', async () => {
+        button.disabled = true;
+        try {
+          const updated = await json(`/api/teams/${encodeURIComponent(thread.id.slice(5))}/proposals/${proposal.id}/${action}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+          });
+          threads = threads.map(item => item.id === updated.id ? updated : item);
+          renderThreads(); updateHeader();
+        } catch (error) { setConnection('error', error.message); button.disabled = false; }
+      });
+      row.append(button);
+    }
+    teamSummary.append(row);
+  }
+}
+pauseTeamButton.addEventListener('click', async () => {
   const selected = threads.find(item => item.id === activeThread);
-  if (selected?.kind !== 'dot' || dotActionPending) return;
+  if (selected?.kind !== 'team' || teamActionPending) return;
   const action = selected.paused ? 'resume' : 'pause';
-  dotActionPending = selected.id;
+  teamActionPending = selected.id;
   updateHeader();
   try {
-    const id = selected.id.slice(4);
-    const updated = await json(`/api/dots/${encodeURIComponent(id)}/${action}`, {
+    const id = selected.id.slice(5);
+    const updated = await json(`/api/teams/${encodeURIComponent(id)}/${action}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
     });
     threads = threads.map(item => item.id === updated.id ? updated : item);
     renderThreads();
   } catch (error) { setConnection('error', error.message); }
-  finally { dotActionPending = null; updateHeader(); }
+  finally { teamActionPending = null; updateHeader(); }
 });
 async function openFromHash() {
   const match = /^#\/t\/(.+)$/.exec(location.hash);
@@ -690,18 +733,19 @@ async function openFromHash() {
 }
 window.addEventListener('hashchange', openFromHash);
 document.querySelector('#back').addEventListener('click', () => { history.replaceState(null, '', location.pathname + location.search); openFromHash(); });
-const sheet = document.querySelector('#dot-sheet');
-document.querySelector('#add-dot').addEventListener('click', () => { sheet.hidden = false; document.querySelector('#dot-name').focus(); });
-document.querySelector('#cancel-dot').addEventListener('click', () => { sheet.hidden = true; });
+const sheet = document.querySelector('#team-sheet');
+document.querySelector('#add-team').addEventListener('click', () => { sheet.hidden = false; document.querySelector('#team-name').focus(); });
+document.querySelector('#cancel-team').addEventListener('click', () => { sheet.hidden = true; });
 sheet.addEventListener('click', event => { if (event.target === sheet) sheet.hidden = true; });
-document.querySelector('#dot-form').addEventListener('submit', async event => {
+document.querySelector('#team-form').addEventListener('submit', async event => {
   event.preventDefault();
-  const name = document.querySelector('#dot-name').value.trim();
+  const name = document.querySelector('#team-name').value.trim();
+  const goal = document.querySelector('#team-goal').value.trim();
   try {
-    const thread = await json('/api/dots', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
-    sheet.hidden = true; document.querySelector('#dot-name').value = '';
+    const thread = await json('/api/teams', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, goal }) });
+    sheet.hidden = true; document.querySelector('#team-name').value = ''; document.querySelector('#team-goal').value = '';
     if (!threads.some(item => item.id === thread.id)) threads.push(thread); renderThreads(); location.hash = `#/t/${encodeURIComponent(thread.id)}`;
-  } catch (error) { document.querySelector('#dot-error').textContent = error.message; }
+  } catch (error) { document.querySelector('#team-error').textContent = error.message; }
 });
 resizeInput();
 

@@ -1,0 +1,15 @@
+{
+  "mainDotId": "team-old-a",
+  "dots": {
+    "team-old-a": 14,
+    "team-old-b": 9
+  },
+  "eventId": 7,
+  "runs": {
+    "101": { "persona": "worker", "working": true, "thread": "dot:team-old-b" },
+    "102": { "persona": "worker", "working": false, "thread": "session:/tmp/agent.sock" }
+  },
+  "pending": [],
+  "sent": { "team-old-a": [15] },
+  "sessions": {}
+}

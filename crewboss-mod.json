@@ -1,6 +1,6 @@
 {
   "name": "chat",
-  "description": "A private web room for people, dots, and agent runs.",
+  "description": "A private web room for people, teams, and agent runs.",
   "services": [
     { "name": "web", "description": "Serve the group chat and watch crewboss messages.", "command": ["node", "./src/server.js"] }
   ]

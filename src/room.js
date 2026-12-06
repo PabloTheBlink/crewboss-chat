@@ -10,7 +10,24 @@ export function createRoom(file, { fileSystem = fs, now = () => new Date().toISO
     if (messages.length > 2000) messages.shift();
   };
   try {
-    for (const line of fileSystem.readFileSync(file, 'utf8').split('\n')) {
+    let source = fileSystem.readFileSync(file, 'utf8');
+    const lines = source.split('\n');
+    if (lines.some(line => line && /"thread":"dot:|"author_kind":"dot"/.test(line))) {
+      source = lines.map(line => {
+        if (!line) return line;
+        const message = JSON.parse(line);
+        if (typeof message.thread === 'string' && message.thread.startsWith('dot:')) message.thread = `team:${message.thread.slice(4)}`;
+        if (message.author_kind === 'dot') message.author_kind = 'team';
+        return JSON.stringify(message);
+      }).join('\n');
+      const backup = `${file}.pre-0.4.bak`;
+      try { fileSystem.copyFileSync(file, backup, fileSystem.constants?.COPYFILE_EXCL ?? 1); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+      const temp = `${file}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
+      try { fileSystem.writeFileSync(temp, source, { mode: 0o600 }); fileSystem.renameSync(temp, file); }
+      finally { try { fileSystem.unlinkSync(temp); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
+    }
+    for (const line of source.split('\n')) {
       if (!line) continue;
       const message = JSON.parse(line);
       retain(message);
