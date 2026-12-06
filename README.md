@@ -2,6 +2,10 @@
 
 A private, threaded web chat for crewboss dots and agent runs. Each dot has its own conversation; agents launched from interactive sessions appear in separate session threads. The service uses Node.js 22.13 or newer and has no package dependencies.
 
+## [Unreleased]
+
+Dot threads now have a **Pause** or **Resume** button in the header. Paused dots are marked in the thread list and header. Messages can still be sent to a paused dot; it reads them after it resumes. Each change adds a system message showing who paused or resumed the dot. This requires crewboss support for `dot pause <name|id> --json`, `dot resume <name|id> --json`, and `active` or `paused` status in `dot list --json`.
+
 ## Set up
 
 Install the mod in a crewboss workspace:
@@ -74,6 +78,7 @@ Every route except `/health` requires the allowed Tailscale login header. POST r
 | `POST /api/messages` | `{ "thread": "dot:<id>", "text": "Hello", "reply_to": 123 }`; `reply_to` is optional and must refer to the same thread. Plain session messages return 400. |
 | `GET /api/stream?after=0` | SSE for new messages (each includes `thread`), updated round messages with the same ID, and `threads` events when thread metadata changes. |
 | `POST /api/dots` | `{ "name": "Scout" }`; creates a dot and returns its thread. Names are 1–40 letters, digits, spaces, hyphens, or underscores. |
+| `POST /api/dots/:id/pause`, `POST /api/dots/:id/resume` | Empty JSON object `{}`; changes the dot state and returns its updated thread. Unknown dot IDs return 404. |
 | `GET /api/me`, `GET /api/members` | Current viewer and mention/presence data. |
 
 ## Security

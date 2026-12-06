@@ -752,7 +752,10 @@ textarea#text:focus {
 .thread-avatar { flex: 0 0 44px; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: var(--dot-bg); color: var(--dot); font-size: 1.1rem; font-weight: 700; }
 .thread-item.session .thread-avatar { background: var(--agent-bg); color: var(--agent); }
 .thread-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.1rem; }
+.thread-name-row { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
+.thread-name-row strong { min-width: 0; }
 .thread-copy strong, .thread-preview { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.thread-paused { flex: 0 0 auto; display: inline-block; padding: 0.1rem 0.4rem; border-radius: 999px; background: var(--surface-subtle); color: var(--status-warn); font-size: 0.68rem; font-weight: 700; text-transform: uppercase; }
 .thread-preview { font-size: 0.83rem; color: var(--muted); }
 .thread-activity { color: var(--dot); font-size: 0.75rem; }
 .thread-trailing { display: flex; flex-direction: column; align-items: flex-end; gap: 0.4rem; align-self: stretch; color: var(--muted); font-size: 0.7rem; white-space: nowrap; }
@@ -762,6 +765,10 @@ textarea#text:focus {
 .thread-heading { flex: 1 1 auto; }
 .thread-heading strong, .thread-heading span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-heading span { font-size: 0.78rem; color: var(--muted); }
+.thread-heading span.paused { color: var(--status-warn); font-weight: 700; }
+.dot-action { flex: 0 0 auto; min-height: 36px; border: 1px solid var(--line); border-radius: 999px; padding: 0.35rem 0.65rem; background: var(--surface); color: var(--text); font-size: 0.78rem; font-weight: 600; }
+.dot-action:hover:not(:disabled) { background: var(--surface-subtle); }
+.dot-action:disabled { opacity: 0.55; cursor: default; }
 .rounds-toggle { flex: 0 0 auto; border: 1px solid var(--line); border-radius: 999px; padding: 0.35rem 0.6rem; background: var(--surface-subtle); color: var(--muted); font-size: 0.73rem; white-space: nowrap; }
 .rounds-toggle[aria-pressed="false"] { opacity: 0.55; }
 .round-row { display: block; }
@@ -787,6 +794,7 @@ textarea#text:focus {
 .round-actions li + li { margin-top: 0.25rem; }
 #back { border: 0; background: transparent; font-size: 2rem; line-height: 1; padding: 0 0.25rem; }
 .session-note { flex: 0 0 auto; padding: 0.4rem 1rem; text-align: center; color: var(--muted); font-size: 0.8rem; background: var(--surface-subtle); }
+.paused-note { flex: 0 0 auto; padding: 0.4rem 1rem; text-align: center; color: var(--text); font-size: 0.8rem; background: var(--surface-subtle); border-top: 1px solid var(--line); }
 .sheet-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-end; justify-content: center; background: rgba(0,0,0,.4); }
 .dot-sheet { width: 100%; max-width: 420px; padding: 1rem 1rem max(1rem,env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; background: var(--surface); }
 .dot-sheet h2 { margin: 0 0 0.75rem; font-size: 1.1rem; }

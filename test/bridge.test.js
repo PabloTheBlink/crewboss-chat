@@ -15,6 +15,59 @@ const setup = (cli, extra = {}) => {
 };
 const dot = { id: 'dot1', name: 'Nova', home_duty_id: 'home1' };
 
+test('pause and resume use JSON CLI commands, refresh thread status, and record the author', async () => {
+  const current = { ...dot, status: 'Working', paused_at: null };
+  const calls = [], updates = [];
+  const { bridge, room } = setup(async args => {
+    calls.push(args);
+    if (args[0] === 'dot' && args[1] === 'list') return JSON.stringify([current]);
+    if (args[0] === 'personas') return '[]';
+    if (args[0] === 'dot' && ['pause', 'resume'].includes(args[1])) {
+      current.paused_at = args[1] === 'pause' ? '2026-12-06T12:00:00Z' : null;
+      return JSON.stringify({ ...current });
+    }
+    return '{}';
+  });
+  bridge.onThreads(value => updates.push(value[0].paused));
+  await bridge.refresh();
+  assert.equal(bridge.threads()[0].status, 'Working');
+  assert.equal(bridge.threads()[0].paused, false);
+  await bridge.postHuman('Guest', 'Before pause', 'dot:dot1');
+  assert.equal(bridge.threads()[0].thinking, true);
+  const paused = await bridge.pauseDot('Nova', '  Guest\nName  ');
+  assert.equal(paused.status, 'Working');
+  assert.equal(paused.paused, true);
+  assert.equal(paused.paused_at, '2026-12-06T12:00:00Z');
+  assert.equal(bridge.threads()[0].status, 'Working');
+  assert.equal(bridge.threads()[0].thinking, false);
+  assert.deepEqual(calls.filter(args => args[0] === 'dot' && args[1] === 'pause'), [['dot', 'pause', 'dot1', '--json']]);
+  assert.deepEqual(room.get(2), { id: 2, at: room.get(2).at, thread: 'dot:dot1', author: 'Chat', author_kind: 'system', text: 'Nova paused by Guest Name' });
+  await bridge.postHuman('Guest', 'Read this later', 'dot:dot1');
+  assert.deepEqual(calls.at(-1), ['dot', 'say', 'Nova', 'Read this later', '--author', 'Guest', '--json']);
+  assert.equal(bridge.threads()[0].thinking, false);
+  const resumed = await bridge.resumeDot('dot1', 'Guest');
+  assert.equal(resumed.status, 'Working');
+  assert.equal(resumed.paused, false);
+  assert.equal(resumed.paused_at, null);
+  assert.deepEqual(calls.filter(args => args[0] === 'dot' && args[1] === 'resume'), [['dot', 'resume', 'dot1', '--json']]);
+  assert.equal(room.get(room.latest()).text, 'Nova resumed by Guest');
+  assert.ok(updates.includes(true));
+  assert.equal(updates.at(-1), false);
+});
+
+test('pause and resume reject an unknown dot without calling the CLI', async () => {
+  const calls = [];
+  const { bridge, room } = setup(async args => {
+    calls.push(args);
+    return args[0] === 'dot' ? JSON.stringify([{ ...dot, status: 'Working', paused_at: null }]) : '[]';
+  });
+  await bridge.refresh();
+  await assert.rejects(bridge.pauseDot('missing', 'Guest'), { status: 404 });
+  await assert.rejects(bridge.resumeDot('missing', 'Guest'), { status: 404 });
+  assert.equal(calls.some(args => ['pause', 'resume'].includes(args[1])), false);
+  assert.equal(room.latest(), 0);
+});
+
 test('dot polling initializes cursor without importing old history', async () => {
   const calls = [];
   const { bridge, room, settings } = setup(async args => {

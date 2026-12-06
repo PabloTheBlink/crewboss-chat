@@ -7,7 +7,7 @@ import { createBridge } from '../src/bridge.js';
 import { loadSettings } from '../src/settings.js';
 
 const dot = { id: 'dot1', name: 'Nova', home_duty_id: 'home1', status: 'Working', status_at: '2026-01-01T00:00:00Z' };
-const scout = { id: 'dot2', name: 'Scout', home_duty_id: 'home2', status: null, status_at: null };
+const scout = { id: 'dot2', name: 'Scout', home_duty_id: 'home2', status: null, status_at: null, paused_at: null };
 class Emitter {
   listeners = new Map();
   on(name, callback) { this.listeners.set(name, [...(this.listeners.get(name) || []), callback]); return this; }
@@ -41,6 +41,11 @@ async function fixture({ dots = [dot], existingRoom } = {}) {
     calls.push(args);
     if (args[0] === 'dot' && args[1] === 'list') return JSON.stringify(dots);
     if (args[0] === 'dot' && args[1] === 'add') { const added = { id: 'dot3', name: args[2], home_duty_id: 'home3' }; dots.push(added); return JSON.stringify(added); }
+    if (args[0] === 'dot' && ['pause', 'resume'].includes(args[1])) {
+      const current = dots.find(item => item.id === args[2]);
+      current.paused_at = args[1] === 'pause' ? '2026-12-06T12:00:00Z' : null;
+      return JSON.stringify(current);
+    }
     if (args[0] === 'personas') return '[]';
     return '';
   };
@@ -113,7 +118,9 @@ test('GET threads lists General first and includes status, last message, and act
   assert.equal(response.json[0].title, 'General');
   assert.equal(response.json[0].subtitle, 'Nova');
   assert.equal(response.json[0].status, 'Working');
-  assert.deepEqual(Object.keys(response.json[0]).sort(), ['id','kind','last_message','main','rounds_running','status','status_at','subtitle','thinking','title','working_runs'].sort());
+  assert.equal(response.json[0].paused, false);
+  assert.equal(response.json[0].paused_at, null);
+  assert.deepEqual(Object.keys(response.json[0]).sort(), ['id','kind','last_message','main','paused','paused_at','rounds_running','status','status_at','subtitle','thinking','title','working_runs'].sort());
   assert.equal(response.json[1].last_message.text.length, 120);
   assert.equal(bridge.threads()[1].main, false);
 });
@@ -143,6 +150,48 @@ test('POST dots validates name and calls dot add with JSON', async () => {
   assert.deepEqual(calls.find(args => args[0] === 'dot' && args[1] === 'add'), ['dot', 'add', 'New Dot', '--json']);
 });
 
+test('POST dot pause and resume update thread status and append system messages', async () => {
+  const { server, room, calls } = await fixture({ dots: [{ ...dot, status: 'Working', paused_at: null }] });
+  const headers = { ...auth, 'content-type': 'application/json' };
+  const post = action => request(server, { url: `/api/dots/dot1/${action}`, method: 'POST', headers, body: '{}' }).done;
+  const paused = await post('pause');
+  assert.equal(paused.status, 200);
+  assert.equal(paused.json.status, 'Working');
+  assert.equal(paused.json.paused, true);
+  assert.equal(paused.json.paused_at, '2026-12-06T12:00:00Z');
+  const listedPaused = (await request(server, { url: '/api/threads', headers: auth }).done).json[0];
+  assert.equal(listedPaused.status, 'Working');
+  assert.equal(listedPaused.paused, true);
+  assert.equal(room.get(1).text, 'Nova paused by Guest');
+  const sent = await request(server, { url: '/api/messages', method: 'POST', headers, body: JSON.stringify({ thread: 'dot:dot1', text: 'Read later' }) }).done;
+  assert.equal(sent.status, 201);
+  assert.deepEqual(calls.at(-1), ['dot', 'say', 'Nova', 'Read later', '--author', 'Guest', '--json']);
+  const resumed = await post('resume');
+  assert.equal(resumed.status, 200);
+  assert.equal(resumed.json.status, 'Working');
+  assert.equal(resumed.json.paused, false);
+  assert.equal(resumed.json.paused_at, null);
+  assert.equal(room.get(room.latest()).text, 'Nova resumed by Guest');
+  assert.deepEqual(calls.filter(args => args[0] === 'dot' && ['pause', 'resume'].includes(args[1])), [
+    ['dot', 'pause', 'dot1', '--json'], ['dot', 'resume', 'dot1', '--json'],
+  ]);
+});
+
+test('POST dot actions reject unknown IDs and invalid requests', async () => {
+  const { server, room, calls } = await fixture({ dots: [{ ...dot, status: 'Working', paused_at: null }] });
+  const headers = { ...auth, 'content-type': 'application/json' };
+  for (const action of ['pause', 'resume']) {
+    const unknown = await request(server, { url: `/api/dots/missing/${action}`, method: 'POST', headers, body: '{}' }).done;
+    assert.equal(unknown.status, 404);
+    assert.equal((await request(server, { url: `/api/dots/dot1/${action}`, method: 'POST', body: '{}' }).done).status, 403);
+    assert.equal((await request(server, { url: `/api/dots/dot1/${action}`, method: 'POST', headers: auth, body: '{}' }).done).status, 415);
+    assert.equal((await request(server, { url: `/api/dots/dot1/${action}`, method: 'POST', headers: { ...headers, origin: 'https://other.invalid' }, body: '{}' }).done).status, 403);
+    assert.equal((await request(server, { url: `/api/dots/dot1/${action}`, method: 'POST', headers, body: '{"unexpected":true}' }).done).status, 400);
+  }
+  assert.equal(calls.some(args => ['pause', 'resume'].includes(args[1])), false);
+  assert.equal(room.latest(), 0);
+});
+
 test('SSE sends thread updates and every new message with its thread', async () => {
   const { server, room } = await fixture();
   const stream = request(server, { url: '/api/stream', headers: auth });
@@ -169,9 +218,10 @@ test('SSE threads event updates when a dot status changes', async () => {
   const { server, bridge } = await fixture({ dots: [changing] });
   const stream = request(server, { url: '/api/stream', headers: auth });
   changing.status = 'Ready for review';
+  changing.paused_at = '2026-12-06T12:00:00Z';
   changing.status_at = new Date().toISOString();
   await bridge.refresh();
-  assert.match(stream.res.text, /Ready for review/);
+  assert.match(stream.res.text, /"status":"Ready for review"/);
   stream.res.emit('close');
 });
 

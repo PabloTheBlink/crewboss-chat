@@ -94,6 +94,15 @@ export function createChatServer({ settings, room, bridge, fileSystem = fs } = {
         if (!body || typeof body.name !== 'string' || !/^[\p{L}\p{N} _-]{1,40}$/u.test(body.name) || !body.name.trim()) return send(res, 400, { error: 'Name must be 1 to 40 letters, digits, spaces, - or _.' });
         return send(res, 201, await bridge.addDot(body.name.trim()));
       }
+      const dotAction = /^\/api\/dots\/([^/]+)\/(pause|resume)$/.exec(url.pathname);
+      if (req.method === 'POST' && dotAction) {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length) return send(res, 400, { error: 'Expected an empty JSON object.' });
+        let id;
+        try { id = decodeURIComponent(dotAction[1]); } catch { return send(res, 400, { error: 'Invalid dot ID.' }); }
+        if (!id || id.includes('/')) return send(res, 400, { error: 'Invalid dot ID.' });
+        return send(res, 200, await bridge[dotAction[2] === 'pause' ? 'pauseDot' : 'resumeDot'](id, author));
+      }
       return send(res, 404, { error: 'Not found.' });
     } catch (error) { send(res, error.status || (error.message === 'Reply target not found.' ? 400 : 500), { error: error.message }); }
   });

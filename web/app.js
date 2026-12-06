@@ -3,6 +3,7 @@ const threadList = document.querySelector('#threads');
 const title = document.querySelector('#thread-title');
 const subtitle = document.querySelector('#thread-subtitle');
 const sessionNote = document.querySelector('#session-note');
+const pausedNote = document.querySelector('#paused-note');
 const form = document.querySelector('#composer');
 const input = document.querySelector('#text');
 const sendBtn = document.querySelector('#send');
@@ -16,6 +17,7 @@ const presenceText = document.querySelector('#presence-text');
 const newMessagesBtn = document.querySelector('#new-messages');
 const newMessagesText = document.querySelector('#new-messages-text');
 const roundsToggle = document.querySelector('#show-rounds');
+const pauseDotButton = document.querySelector('#pause-dot');
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -42,6 +44,7 @@ let retry = 1000;
 let historyLoaded = false;
 let unreadCount = 0;
 let activeSuggestionIndex = -1;
+let dotActionPending = null;
 
 async function json(url, options) {
   const response = await fetch(url, options);
@@ -592,11 +595,17 @@ function renderThreads() {
     button.type = 'button'; button.className = `thread-item ${thread.kind}${thread.id === activeThread ? ' active' : ''}`;
     const avatar = document.createElement('span'); avatar.className = 'thread-avatar'; avatar.textContent = thread.title.slice(0, 1);
     const copy = document.createElement('span'); copy.className = 'thread-copy';
+    const nameRow = document.createElement('span'); nameRow.className = 'thread-name-row';
     const name = document.createElement('strong'); name.textContent = thread.title;
+    nameRow.append(name);
+    if (thread.kind === 'dot' && thread.paused) {
+      const paused = document.createElement('span'); paused.className = 'thread-paused'; paused.textContent = 'Paused';
+      nameRow.append(paused);
+    }
     const preview = document.createElement('span'); preview.className = 'thread-preview';
     const previewText = thread.status || thread.last_message?.text || 'No messages yet';
     preview.textContent = thread.main ? `${thread.subtitle} · ${previewText}` : previewText;
-    copy.append(name, preview);
+    copy.append(nameRow, preview);
     if (thread.thinking || thread.working_runs) {
       const activity = document.createElement('span'); activity.className = 'thread-activity';
       activity.textContent = [thread.thinking ? 'thinking…' : '', thread.working_runs ? `${thread.working_runs} working` : ''].filter(Boolean).join(' · ');
@@ -621,15 +630,41 @@ function updateComposer() {
   input.disabled = locked;
   input.placeholder = selected?.kind === 'session' && !replyTo ? 'Reply to an agent to answer' : 'Message… Use @ to mention';
   sessionNote.hidden = selected?.kind !== 'session';
+  pausedNote.hidden = selected?.kind !== 'dot' || !selected.paused;
   resizeInput();
 }
 function updateHeader() {
   const selected = threads.find(item => item.id === activeThread);
   title.textContent = selected?.title || 'Select a thread';
   subtitle.textContent = selected?.main ? [selected.subtitle, selected.status].filter(Boolean).join(' · ') : selected?.status || selected?.subtitle || '';
+  subtitle.classList.toggle('paused', selected?.kind === 'dot' && selected.paused);
   roundsToggle.hidden = !selected || selected.kind !== 'dot';
+  pauseDotButton.hidden = !selected || selected.kind !== 'dot';
+  if (selected?.kind === 'dot') {
+    const paused = selected.paused;
+    const name = selected.main ? selected.subtitle : selected.title;
+    pauseDotButton.textContent = paused ? 'Resume' : 'Pause';
+    pauseDotButton.setAttribute('aria-label', `${paused ? 'Resume' : 'Pause'} ${name}`);
+    pauseDotButton.disabled = Boolean(dotActionPending);
+  }
   updateComposer();
 }
+pauseDotButton.addEventListener('click', async () => {
+  const selected = threads.find(item => item.id === activeThread);
+  if (selected?.kind !== 'dot' || dotActionPending) return;
+  const action = selected.paused ? 'resume' : 'pause';
+  dotActionPending = selected.id;
+  updateHeader();
+  try {
+    const id = selected.id.slice(4);
+    const updated = await json(`/api/dots/${encodeURIComponent(id)}/${action}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    threads = threads.map(item => item.id === updated.id ? updated : item);
+    renderThreads();
+  } catch (error) { setConnection('error', error.message); }
+  finally { dotActionPending = null; updateHeader(); }
+});
 async function openFromHash() {
   const match = /^#\/t\/(.+)$/.exec(location.hash);
   let id;

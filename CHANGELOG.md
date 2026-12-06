@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- Requires a crewboss with `dot pause|resume` and `paused_at` in `dot list --json`.
+- Add pause and resume controls to dot threads, with status indicators and a note that paused dots read messages after resuming.
+- Expose pause and resume HTTP endpoints and record each change as an attributed system message.
+
 ## 0.4.0
 
 - Show live duty rounds as compact, expandable cards in dot threads and General, with a per-viewer Show rounds toggle.

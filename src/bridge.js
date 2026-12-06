@@ -72,7 +72,7 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
       const id = dotThread(dot), message = latest.get(id);
       return { id, kind: 'dot', title: dot.id === mainDot()?.id ? 'General' : dot.name,
         subtitle: dot.id === mainDot()?.id ? dot.name : '', main: dot.id === mainDot()?.id,
-        status: dot.status ?? null, status_at: dot.status_at ?? null,
+        status: dot.status ?? null, status_at: dot.status_at ?? null, paused: Boolean(dot.paused_at), paused_at: dot.paused_at ?? null,
         last_message: message ? { id: message.id, at: message.at, author: message.author, text: String(message.text || '').slice(0, 120) } : null,
         thinking: thinking.has(dot.id), rounds_running: runningRounds().filter(message => normalizedThread(message) === id).length,
         working_runs: Object.values(state.runs).filter(run => run.working && (run.thread || mainId()) === id).length + runningRounds().filter(message => normalizedThread(message) === id).length };
@@ -123,8 +123,10 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
             if (Number.isInteger(sent.id) && !action.crossThread) (state.sent[action.dot.id] ||= []).push(sent.id);
             save();
           } catch { /* Older fake runners may not return a message ID. */ }
-          thinking.set(action.dot.id, { id: action.dot.id, name: action.dot.name, thread: dotThread(action.dot), until: now() + 600000 });
-          emitPresence();
+          if (!action.dot.paused_at) {
+            thinking.set(action.dot.id, { id: action.dot.id, name: action.dot.name, thread: dotThread(action.dot), until: now() + 600000 });
+            emitPresence();
+          }
           if (action.crossThread) room.append({ thread, author: 'Chat', author_kind: 'system', text: `Sent to ${action.dot.name}` });
         } else if (action.type === 'run') await cli(['say', String(action.runId), action.text]);
         else {
@@ -274,6 +276,15 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
     roundTimer = setInterval(() => { pollRounds().catch(error => log(`Chat rounds: ${error.message}`)); }, 5000);
     watchEvents().catch(error => log(`Chat events: ${error.message}`));
   };
+  const changeDot = async (ref, action, author) => {
+    const dot = typeof ref === 'string' && ref.trim() ? resolveDefaultDot(dots, ref).dot : null;
+    if (!dot) throw Object.assign(new Error('Dot not found.'), { status: 404 });
+    JSON.parse(await cli(['dot', action, dot.id, '--json']));
+    await refresh();
+    if (action === 'pause' && thinking.delete(dot.id)) emitPresence();
+    room.append({ thread: dotThread(dot), author: 'Chat', author_kind: 'system', text: `${dot.name} ${action === 'pause' ? 'paused' : 'resumed'} by ${humanAuthor(author)}` });
+    return threads().find(item => item.id === dotThread(dot));
+  };
   return {
     start, stop() { stopped = true; clearInterval(pollTimer); clearInterval(roundTimer); clearTimeout(backoffTimer); backoffResolve?.(); follower?.kill(); },
     refresh, pollDots, pollRounds, handleEvent, watchEvents, presence, threads, mainId,
@@ -286,6 +297,8 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
       if (!dots.some(item => item.id === dot.id)) { dots.push(dot); emitThreads(); }
       return threads().find(item => item.id === dotThread(dot));
     },
+    pauseDot(ref, author) { return changeDot(ref, 'pause', author); },
+    resumeDot(ref, author) { return changeDot(ref, 'resume', author); },
     async postHuman(author, text, thread, replyTo) {
       if (!threads().some(item => item.id === thread)) throw Object.assign(new Error('Thread not found.'), { status: 400 });
       const reply = replyTo ? room.get(replyTo) : undefined;
