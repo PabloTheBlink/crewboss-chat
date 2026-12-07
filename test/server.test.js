@@ -55,6 +55,7 @@ async function fixture({ teams = [team], existingRoom, teamViews = {}, todayRuns
       return JSON.stringify({ id: Number(args[2]), status: args[1] === 'approve' ? 'approved' : 'rejected' });
     }
     if (args[0] === 'task' && args[1] === 'runs') return JSON.stringify(todayRuns);
+    if (args[0] === 'runs' && args[1] === 'list') return '[]';
     if (args[0] === 'personas') return '[]';
     return '';
   };
@@ -170,7 +171,7 @@ test('GET threads lists General first and includes status, last message, and act
   assert.equal(bridge.threads()[1].main, false);
 });
 
-test('team thread header includes goal, metric trend, member work today, questions, and role proposals', async () => {
+test('team thread header includes goal, metric trend, lead success summary, questions, and role proposals', async () => {
   const ended = new Date().toISOString();
   const { server, calls } = await fixture({ teamViews: { team1: {
     goal: 'Improve reliability', members: [{ id: 'm1', name: 'Alex', role: 'ops', lead: true }],
@@ -183,7 +184,8 @@ test('team thread header includes goal, metric trend, member work today, questio
   const header = response.json[0].header;
   assert.equal(header.goal, 'Improve reliability');
   assert.deepEqual(header.metric, { name: 'Uptime', latest: '99.9%', previous: '99.8%' });
-  assert.deepEqual(header.members[0].today, [{ id: 50, summary: 'Reviewed alerts', status: 'ok', task: null }]);
+  assert.deepEqual(header.members[0].today, []);
+  assert.deepEqual(header.members[0].last_successful, { summary: 'Reviewed alerts', status: 'ok' });
   assert.deepEqual(header.questions.map(item => item.text), ['Ship today?', 'Which threshold?']);
   assert.deepEqual(header.proposals.map(item => item.id), [7]);
   assert.ok(calls.some(args => args[0] === 'team' && args[1] === 'show'));

@@ -13,8 +13,14 @@ const setup = (cli, extra = {}) => {
   const room = createRoom(settings.roomPath);
   const bridge = createBridge({ settings, room, cli: async args => {
     if (args[0] === 'team' && args[1] === 'show') return JSON.stringify(extra.teamViews?.[args[2]] || { goal: '', members: [], tasks: [], watches: [], messages: [], proposals: [] });
-    if (args[0] === 'task' && args[1] === 'runs' && args.includes('500'))
+    if (args[0] === 'task' && args[1] === 'runs' && args.includes('--changed-since') && args.includes('500'))
       return JSON.stringify(typeof extra.todayRuns === 'function' ? extra.todayRuns(args) : extra.todayRuns || []);
+    if (args[0] === 'task' && args[1] === 'runs' && args.includes('500'))
+      return JSON.stringify(typeof extra.recentRuns === 'function' ? extra.recentRuns(args) : extra.recentRuns || []);
+    if (args[0] === 'runs' && args[1] === 'list') {
+      const runs = args.includes('running') ? extra.runningRuns : extra.recentRuns;
+      return JSON.stringify(typeof runs === 'function' ? runs(args) : runs || []);
+    }
     const result = await cli(args);
     return args[0] === 'team' && args[1] === 'say' && !Number.isSafeInteger(JSON.parse(result || '{}').id)
       ? JSON.stringify({ id: 9000 }) : result;
@@ -491,7 +497,7 @@ test('task round feed updates a running round in place when it finishes', async 
     if (args[0] === 'personas') return '[]';
     calls.push(args);
     return JSON.stringify(feed);
-  }, { now: () => time });
+  }, { now: () => time, runningRuns: () => feed.filter(item => item.status === 'running') });
   await bridge.refresh();
   await bridge.pollRounds();
   assert.deepEqual(calls[0], ['task', 'runs', '--limit', '30', '--json']);
@@ -518,7 +524,7 @@ test('task and team rounds route to their team or General with distinct authors'
       taskRound(73, { kind: 'team', task: null }),
       taskRound(74, { team: null }),
     ]);
-  });
+  }, { runningRuns: [{ id: 72 }] });
   await bridge.refresh();
   await bridge.pollRounds();
   assert.deepEqual(room.all().map(item => [item.thread, item.author]), [
@@ -532,7 +538,7 @@ test('member shifts appear in their team thread with the member name', async () 
     if (args[0] === 'team' && args[1] === 'list') return JSON.stringify([team, { id: 'team2', name: 'Scout' }]);
     if (args[0] === 'personas') return '[]';
     return JSON.stringify([taskRound(75, { kind: 'member', task: null, member: { id: 'm2', name: 'Alex' } })]);
-  });
+  }, { runningRuns: [{ id: 75 }] });
   await bridge.refresh();
   await bridge.pollRounds();
   assert.equal(room.getByKey('round:75').thread, 'team:team2');
@@ -557,12 +563,53 @@ test('team header collects all of today’s member runs across task feed pages',
   assert.equal(bridge.threads()[0].header.members[0].today.length, 501);
 });
 
+test('team header exposes only the latest successful lead summary and a timestamp for a failed latest attempt', async () => {
+  const at = new Date().toISOString();
+  const { bridge } = setup(async args => args[0] === 'team' && args[1] === 'list' ? JSON.stringify([team]) : '[]', {
+    teamViews: { team1: { goal: 'Improve quality', members: [{ id: 'm1', name: 'Alex', lead: true }], tasks: [], watches: [], messages: [], proposals: [] } },
+    recentRuns: [
+      { id: 8, kind: 'member', team: { id: 'team1' }, member: { id: 'm1' }, started_at: '2026-12-01T10:00:00Z', ended_at: '2026-12-01T10:01:00Z', summary: 'Successful summary', status: 'issues' },
+      { id: 9, kind: 'member', team: { id: 'team1' }, member: { id: 'm1' }, started_at: at, ended_at: at, summary: 'All candidates failed: technical secret', status: 'error' },
+    ],
+  });
+  await bridge.refresh();
+  const lead = bridge.threads()[0].header.members[0];
+  assert.deepEqual(lead.last_successful, { summary: 'Successful summary', status: 'issues' });
+  assert.equal(lead.latest_failed_at, at);
+  assert.deepEqual(lead.today, []);
+  assert.equal(JSON.stringify(lead).includes('technical secret'), false);
+});
+
+test('working presence reconciles finished and stale local runs against crewboss running runs', async () => {
+  let time = Date.parse('2026-12-07T12:00:00Z');
+  const { bridge, room, settings } = setup(async args => {
+    if (args[0] === 'team' && args[1] === 'list') return JSON.stringify([team]);
+    if (args[0] === 'personas') return '[]';
+    return '[]';
+  }, { now: () => time, runningRuns: [{ id: 102 }] });
+  await bridge.refresh();
+  await bridge.handleEvent({ id: 1, run_id: 101, direction: 'out', kind: 'started', run_name: 'gala', team: { id: 'team1' }, at: '2026-12-07T11:50:00Z' });
+  await bridge.handleEvent({ id: 2, run_id: 102, direction: 'out', kind: 'started', run_name: 'dora', team: { id: 'team1' }, at: '2026-12-07T11:55:00Z' });
+  await bridge.handleEvent({ id: 3, run_id: 103, direction: 'out', kind: 'started', run_name: 'old', team: { id: 'team1' }, at: '2026-12-07T08:00:00Z' });
+  room.append({ key: 'round:104', thread: 'team:team1', author: 'Devetty round', author_kind: 'round', text: '', round: { id: 104, status: 'running', started_at: '2026-12-07T11:00:00Z' } });
+  await bridge.pollRounds();
+  assert.deepEqual(bridge.presence().working.filter(item => item.run_id).map(item => item.run_id), [102]);
+  assert.equal(bridge.state.runs['101'].running, false);
+  assert.equal(bridge.state.runs['102'].running, true);
+  assert.equal(bridge.state.runs['103'].running, false);
+  assert.equal(room.getByKey('round:104').round.running, false);
+  assert.equal(room.getByKey('round:104').round.status, 'interrupted');
+  assert.equal(bridge.threads()[0].working_runs, 1);
+  assert.equal(readState(settings.statePath).runs['101'].working, false);
+  time += 1;
+});
+
 test('running task rounds count toward working presence and thread rounds_running', async () => {
   const { bridge } = setup(async args => {
     if (args[0] === 'team' && args[1] === 'list') return JSON.stringify([team, { id: 'team2', name: 'Scout' }]);
     if (args[0] === 'personas') return '[]';
     return JSON.stringify([taskRound(72)]);
-  });
+  }, { now: () => Date.parse('2026-12-04T18:16:00Z'), runningRuns: [{ id: 72 }, { id: 50 }] });
   await bridge.refresh();
   await bridge.pollRounds();
   await bridge.handleEvent({ id: 1, run_id: 50, direction: 'out', kind: 'started', run_name: 'writer',

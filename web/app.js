@@ -1,4 +1,4 @@
-import { isConversationMessage, markAllRead, unreadConversationCount, visibleMessages } from './presentation.js';
+import { isConversationMessage, leadRunSummary, markAllRead, typingLine, unreadConversationCount, visibleMessages } from './presentation.js';
 
 const list = document.querySelector('#messages');
 const threadList = document.querySelector('#threads');
@@ -482,7 +482,7 @@ function showPresence(value) {
     presenceText.textContent = '';
     presenceBox.hidden = true;
   } else {
-    presenceText.textContent = names.join(' · ');
+    presenceText.textContent = typingLine(names);
     presenceBox.hidden = false;
   }
 }
@@ -623,8 +623,23 @@ function renderTeamSummary(thread) {
   if (data.metric) line(data.metric.name || 'Metric', `${data.metric.latest ?? 'No value yet'} · previous ${data.metric.previous ?? 'none'}`);
   else line('Metric', 'None');
   for (const member of data.members || []) {
-    const work = (member.today || []).map(run => run.summary || run.task || run.status).filter(Boolean).join('; ');
-    line(`${member.name}${member.lead ? ' (lead)' : ''}${member.role ? ` · ${member.role}` : ''}`, work || 'No completed work today');
+    const label = `${member.name}${member.lead ? ' (lead)' : ''}${member.role ? ` · ${member.role}` : ''}`;
+    if (member.lead) {
+      const { summary, failedAt } = leadRunSummary(member);
+      const row = document.createElement('p'); row.className = 'lead-summary-row';
+      const strong = document.createElement('strong'); strong.textContent = `${label}: `;
+      const text = document.createElement('span'); text.className = 'lead-summary'; text.textContent = summary || 'No successful round yet';
+      row.append(strong, text);
+      if (failedAt) {
+        const warning = document.createElement('span'); warning.className = 'lead-failure';
+        warning.textContent = ` ⚠ último intento falló · ${formatListTime(failedAt)}`;
+        row.append(warning);
+      }
+      teamSummary.append(row);
+    } else {
+      const work = (member.today || []).map(run => run.summary || run.task || run.status).filter(Boolean).join('; ');
+      line(label, work || 'No completed work today');
+    }
   }
   for (const question of data.questions || []) line('Question', `${question.task ? `${question.task}: ` : ''}${question.text}`);
   for (const proposal of data.proposals || []) {

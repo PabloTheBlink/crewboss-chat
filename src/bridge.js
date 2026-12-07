@@ -61,8 +61,8 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
   const presence = () => ({
     thinking: [...thinking.values()].map(item => ({ name: item.name, id: item.id, thread: item.thread })),
     working: [
-      ...Object.entries(state.runs).filter(([, run]) => run.working).map(([id, run]) => ({ run_id: Number(id), name: `${run.persona} #${id}`, thread: run.thread || mainId() })),
-      ...runningRounds().map(message => ({ round_id: message.round.id, name: message.author, thread: normalizedThread(message) })),
+      ...Object.entries(state.runs).filter(([, run]) => run.working && run.running !== false).map(([id, run]) => ({ run_id: Number(id), name: `${run.persona} #${id}`, thread: run.thread || mainId() })),
+      ...runningRounds().filter(message => message.round.running !== false).map(message => ({ round_id: message.round.id, name: message.author, thread: normalizedThread(message) })),
     ],
   });
   const threads = () => {
@@ -76,8 +76,8 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
         header: { goal: team.goal || '', metric: team.metric, members: team.members, questions: team.questions, proposals: team.proposals },
         status: team.status ?? null, status_at: team.status_at ?? null, paused: Boolean(team.paused_at), paused_at: team.paused_at ?? null,
         last_message: message ? { id: message.id, at: message.at, author: message.author, text: String(message.text || '').slice(0, 120) } : null,
-        thinking: thinking.has(team.id), rounds_running: runningRounds().filter(message => normalizedThread(message) === id).length,
-        working_runs: Object.values(state.runs).filter(run => run.working && (run.thread || mainId()) === id).length + runningRounds().filter(message => normalizedThread(message) === id).length };
+        thinking: thinking.has(team.id), rounds_running: runningRounds().filter(message => message.round.running !== false && normalizedThread(message) === id).length,
+        working_runs: Object.values(state.runs).filter(run => run.working && run.running !== false && (run.thread || mainId()) === id).length + runningRounds().filter(message => message.round.running !== false && normalizedThread(message) === id).length };
     });
     for (const [notify, at] of Object.entries(state.sessions)) {
       if (now() - Date.parse(at) > 86400000) continue;
@@ -85,7 +85,7 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
       value.push({ id, kind: 'session', title: sessionTitle(notify), subtitle: sessionTask(all.filter(item => normalizedThread(item) === id)), main: false,
         status: null, status_at: null,
         last_message: message ? { id: message.id, at: message.at, author: message.author, text: String(message.text || '').slice(0, 120) } : null,
-        thinking: false, rounds_running: 0, working_runs: Object.values(state.runs).filter(run => run.working && (run.thread || mainId()) === id).length });
+        thinking: false, rounds_running: 0, working_runs: Object.values(state.runs).filter(run => run.working && run.running !== false && (run.thread || mainId()) === id).length });
     }
     value.sort((a, b) => Number(b.main) - Number(a.main) || Math.max(Date.parse(b.last_message?.at) || 0, Date.parse(b.status_at) || 0) - Math.max(Date.parse(a.last_message?.at) || 0, Date.parse(a.status_at) || 0));
     return value;
@@ -121,9 +121,10 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
       }
       throw new Error('crewboss task runs exceeded the daily page limit.');
     };
-    const [views, work, available] = await Promise.all([
+    const [views, work, recentMemberRuns, available] = await Promise.all([
       Promise.all(listed.map(async team => JSON.parse(await cli(['team', 'show', team.id, '--json'])))),
       todayRuns(),
+      (async () => array(await cli(['task', 'runs', '--limit', '500', '--json']), 'member runs'))(),
       (async () => array(await cli(['personas', 'list', '--json']), 'personas list'))(),
     ]);
     teams = listed.map((team, index) => {
@@ -137,8 +138,18 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
       ];
       const today = work.filter(run => run.team?.id === team.id && run.ended_at && Date.parse(run.ended_at) >= midnight.getTime());
       return { ...team, goal: view.goal, metric: metric ? { name: metric.name, latest: metric.last_output, previous: metric.previous_output } : null,
-        members: (view.members || []).map(member => ({ id: member.id, name: member.name, role: member.role, lead: member.lead,
-          today: today.filter(run => run.member?.id === member.id).map(run => ({ id: run.id, summary: run.summary, status: run.status, task: run.task?.title ?? null })) })),
+        members: (view.members || []).map(member => {
+          const memberRuns = [...new Map([...recentMemberRuns, ...today].filter(run => run.team?.id === team.id && run.member?.id === member.id)
+            .map(run => [run.id, run])).values()]
+            .sort((a, b) => Date.parse(a.ended_at || a.started_at) - Date.parse(b.ended_at || b.started_at));
+          const dailyMemberRuns = today.filter(run => run.member?.id === member.id);
+          const last = memberRuns.at(-1);
+          const lastSuccessful = [...memberRuns].reverse().find(run => ['ok', 'issues'].includes(run.status));
+          return { id: member.id, name: member.name, role: member.role, lead: member.lead,
+            today: member.lead ? [] : dailyMemberRuns.map(run => ({ id: run.id, summary: run.summary, status: run.status, task: run.task?.title ?? null })),
+            ...(member.lead ? { last_successful: lastSuccessful ? { summary: String(lastSuccessful.summary || ''), status: lastSuccessful.status } : null,
+              latest_failed_at: last && !['ok', 'issues', 'running', 'skipped'].includes(last.status) ? last.ended_at || last.started_at : null } : {}) };
+        }),
         questions, proposals: view.proposals || [] };
     });
     personas = available;
@@ -225,6 +236,9 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
       if (lastRoundPoll !== undefined) args.push('--changed-since', new Date(Math.max(0, lastRoundPoll - 5000)).toISOString());
       args.push('--limit', lastRoundPoll === undefined ? '30' : '200', '--json');
       const rounds = array(await cli(args), 'task runs');
+      const liveRuns = array(await cli(['runs', 'list', '--status', 'running', '--limit', '500', '--json']), 'running runs');
+      const liveIds = new Set(liveRuns.map(item => Number(item.id ?? item.run_id)).filter(Number.isSafeInteger));
+      const cutoff = polledAt - 3 * 60 * 60 * 1000;
       let changed = false;
       for (const item of rounds) {
         if (!Number.isSafeInteger(item.id)) continue;
@@ -233,14 +247,38 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
           item.kind === 'member' ? `${item.member?.name || item.name} shift` : String(item.task?.title || item.name || 'Task');
         const key = `round:${item.id}`;
         const previous = room.getByKey(key);
+        const startedAt = Date.parse(item.started_at);
+        const isRunning = item.status === 'running' && liveIds.has(item.id) && Number.isFinite(startedAt) && startedAt >= cutoff;
         const message = room.append({ key, thread, at: item.started_at, author, author_kind: 'round',
-          text: String(item.summary || ''), round: { id: item.id, status: item.status, started_at: item.started_at,
+          text: String(item.summary || ''), round: { id: item.id, status: item.status === 'running' && !isRunning ? 'interrupted' : item.status, started_at: item.started_at,
             ended_at: item.ended_at, summary: String(item.summary || ''), actions: Array.isArray(item.actions) ? item.actions.map(String) : [],
-            persona: item.task?.persona ?? item.member?.name ?? null, model: item.model ?? null, deep: Boolean(item.deep), role: item.kind } });
+            persona: item.task?.persona ?? item.member?.name ?? null, model: item.model ?? null, deep: Boolean(item.deep), role: item.kind, running: isRunning } });
         if (previous !== message) changed = true;
       }
+      let reconciled = false;
+      for (const [id, run] of Object.entries(state.runs)) {
+        if (!run.working) continue;
+        const startedAt = Date.parse(run.started);
+        const stale = Number.isFinite(startedAt) && startedAt < cutoff;
+        const running = liveIds.has(Number(id)) && !stale;
+        if (run.running !== running || run.working !== running) {
+          run.running = running;
+          run.working = running;
+          reconciled = true;
+        }
+      }
+      for (const message of runningRounds()) {
+        const startedAt = Date.parse(message.round.started_at || message.at);
+        const stale = Number.isFinite(startedAt) && startedAt < cutoff;
+        const running = liveIds.has(Number(message.round.id)) && !stale;
+        if (message.round.running !== running) {
+          room.append({ ...message, round: { ...message.round, status: running ? message.round.status : 'interrupted', running } });
+          changed = true;
+        }
+      }
+      if (reconciled) save();
       lastRoundPoll = polledAt;
-      if (changed) emitPresence();
+      if (changed || reconciled) emitPresence();
     } finally { pollingRounds = false; }
   };
   const handleEvent = async event => {
@@ -334,7 +372,7 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
     refresh, pollTeams, pollRounds, handleEvent, watchEvents, presence, threads, mainId,
     onPresence(listener) { presenceListeners.add(listener); return () => presenceListeners.delete(listener); },
     onThreads(listener) { threadListeners.add(listener); return () => threadListeners.delete(listener); },
-    members() { expireThinking(); return { teams, personas, runs: Object.entries(state.runs).slice(-50).map(([id, run]) => ({ run_id: Number(id), name: `${run.persona} #${id}`, working: Boolean(run.working), thread: run.thread || mainId() })), ...presence() }; },
+    members() { expireThinking(); return { teams, personas, runs: Object.entries(state.runs).slice(-50).map(([id, run]) => ({ run_id: Number(id), name: `${run.persona} #${id}`, working: Boolean(run.working && run.running !== false), thread: run.thread || mainId() })), ...presence() }; },
     async addTeam(name, goal = '') {
       const team = JSON.parse(await cli(['team', 'add', name, ...(goal ? ['--goal', goal] : []), '--json']));
       await refresh();

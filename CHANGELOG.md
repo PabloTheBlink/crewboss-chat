@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.1
+
+- Show a lead's latest successful round summary and a quiet timestamp for a failed latest attempt.
+- Reconcile working presence with crewboss running runs, expire work older than three hours, and cap the typing line at three names.
+
 ## 0.7.0
 
 - Show conversation messages by default and put round, agent, and system activity behind a per-thread toggle.

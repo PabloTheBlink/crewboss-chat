@@ -787,6 +787,9 @@ textarea#text:focus {
 .sheet-actions button { min-height: 40px; padding: 0.35rem 0.9rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-subtle); }
 .sheet-actions button[type=submit] { background: var(--accent); color: white; border-color: var(--accent); }
 .thread-working { color: var(--status-ok) !important; font-size: 0.7rem !important; font-weight: 600; }
+.lead-summary-row { display: flex; flex-direction: column; align-items: flex-start; }
+.lead-summary { display: -webkit-box; max-width: 100%; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.lead-failure { color: var(--muted); font-size: 0.72rem; }
 .activity-row { display: flex; align-items: center; gap: 0.55rem; min-height: 34px; padding: 0.3rem 0.65rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-subtle); color: var(--muted); font-size: 0.75rem; }
 .activity-row strong { flex: 0 0 auto; max-width: 9rem; overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .activity-row > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
