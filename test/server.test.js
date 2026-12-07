@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createChatServer } from '../src/server.js';
 import { createRoom } from '../src/room.js';
 import { createBridge } from '../src/bridge.js';
@@ -62,6 +64,42 @@ async function fixture({ teams = [team], existingRoom, teamViews = {}, todayRuns
   return { server, room, bridge, calls };
 }
 const auth = { 'tailscale-user-login': 'guest', 'tailscale-user-name': 'Guest' };
+
+test('every local web module import and script tag is served by the static asset map', () => {
+  const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const serverSource = fs.readFileSync(path.join(root, 'src/server.js'), 'utf8');
+  const assetBlock = serverSource.match(/const assets = \{([\s\S]*?)\n\};/);
+  assert.ok(assetBlock, 'server static asset map exists');
+  const assetKeys = new Set([...assetBlock[1].matchAll(/^\s*'([^']+)'\s*:/gm)].map(match => match[1]));
+  const webFiles = fs.readdirSync(path.join(root, 'web')).filter(file => file.endsWith('.js'));
+  const references = [];
+  for (const file of webFiles) {
+    const source = fs.readFileSync(path.join(root, 'web', file), 'utf8');
+    for (const match of source.matchAll(/\bimport\s+(?:[^'";]*?\s+from\s*)?['"](\.\/[^'"]+\.js)['"]/g)) {
+      references.push(`${file}: ${match[1]}`);
+      assert.ok(assetKeys.has(`/${path.basename(match[1])}`), `${file} import ${match[1]} is present in the static asset map`);
+    }
+  }
+  const html = fs.readFileSync(path.join(root, 'web/index.html'), 'utf8');
+  for (const match of html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi)) {
+    const src = match[1];
+    if (src.startsWith('./') && src.endsWith('.js')) {
+      references.push(`index.html: ${src}`);
+      assert.ok(assetKeys.has(`/${path.basename(src)}`), `index.html script ${src} is present in the static asset map`);
+    } else if (src.startsWith('/') && src.endsWith('.js')) {
+      references.push(`index.html: ${src}`);
+      assert.ok(assetKeys.has(src), `index.html script ${src} is present in the static asset map`);
+    }
+  }
+  assert.ok(references.length, 'web references at least one local JavaScript module');
+});
+
+test('GET /presentation.js returns JavaScript', async () => {
+  const { server } = await fixture();
+  const response = await request(server, { url: '/presentation.js', headers: auth }).done;
+  assert.equal(response.status, 200);
+  assert.match(response.headers['Content-Type'], /^text\/javascript;\s*charset=utf-8$/i);
+});
 
 test('server returns 403 without login and for a login not allowed', async () => {
   const { server } = await fixture();

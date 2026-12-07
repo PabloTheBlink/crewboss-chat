@@ -7,6 +7,7 @@ import { createBridge } from './bridge.js';
 const assets = {
   '/': ['../web/index.html', 'text/html; charset=utf-8'],
   '/app.js': ['../web/app.js', 'text/javascript; charset=utf-8'],
+  '/presentation.js': ['../web/presentation.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['../web/style.css', 'text/css; charset=utf-8'],
   '/manifest.webmanifest': ['../web/manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
   '/icon.svg': ['../web/icon.svg', 'image/svg+xml; charset=utf-8'],
