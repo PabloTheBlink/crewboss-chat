@@ -118,7 +118,7 @@ test('settings use workspace env with process env precedence', () => {
 
 test('GET threads lists General first and includes status, last message, and activity fields', async () => {
   const { server, room, bridge } = await fixture({ teams: [team, scout] });
-  room.append({ thread: 'team:team2', at: '2026-12-04T11:00:00Z', author: 'Scout', text: 'x'.repeat(130) });
+  room.append({ thread: 'team:team2', at: '2026-12-04T11:00:00Z', author: 'Scout', author_kind: 'team', text: 'x'.repeat(130) });
   const response = await request(server, { url: '/api/threads', headers: auth }).done;
   assert.equal(response.status, 200);
   assert.deepEqual(response.json.map(item => item.id), ['team:team1', 'team:team2']);
@@ -289,7 +289,7 @@ test('skipped rounds stay in the messages API and a round update streams with th
   assert.equal(response.json[0].round.status, 'skipped');
   assert.equal(response.json[1].id, first.id);
   assert.equal(response.json[1].round.status, 'ok');
-  assert.equal((await request(server, { url: '/api/threads', headers: auth }).done).json[0].last_message.id, first.id);
+  assert.equal((await request(server, { url: '/api/threads', headers: auth }).done).json[0].last_message, null);
   assert.equal(updated.id, first.id);
   assert.equal((stream.res.text.match(/"key":"round:2"/g) || []).length, 2);
   stream.res.emit('close');

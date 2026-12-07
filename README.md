@@ -65,7 +65,7 @@ Within a team thread:
 
 Team output and agent events are displayed without forwarding their mentions. Teams can talk to each other using `team say` directly.
 
-Task, team, and member rounds appear live in their team's thread; rounds without a team appear in General. A running round shows its team, member, or task title, elapsed time, persona, and model. Completed cards show the outcome and a short summary; tap to read the full summary and actions. Skipped rounds are stored but hidden in the interface. **Show rounds** in the thread header is on by default and remembered per viewer in this browser. Running rounds contribute to the thread's working count.
+Human, team, and member messages appear by default. Round, agent, and system activity is available from the **Actividad** toggle in each thread; its setting is remembered per viewer and thread in this browser. Activity entries are compact, and active work appears as a small count in the thread header. Unread markers count conversation messages only; opening a thread marks it read, and **Leer todo** clears the room.
 
 ## HTTP API
 

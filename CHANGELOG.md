@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0
+
+- Show conversation messages by default and put round, agent, and system activity behind a per-thread toggle.
+- Count only conversation messages as unread and add a room-wide mark-all-read action.
+
 ## 0.6.0
 
 - Require crewboss 0.4 and replace dot/duty calls with team messages and task rounds.

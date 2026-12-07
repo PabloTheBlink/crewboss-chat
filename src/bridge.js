@@ -68,7 +68,7 @@ export function createBridge({ settings, room, cli = args => runCrewboss(setting
   const threads = () => {
     const all = room.all();
     const latest = new Map();
-    for (const message of all) if (message.round?.status !== 'skipped') latest.set(normalizedThread(message), message);
+    for (const message of all) if (['human', 'team', 'member'].includes(message.author_kind)) latest.set(normalizedThread(message), message);
     const value = teams.map(team => {
       const id = teamThread(team), message = latest.get(id);
       return { id, kind: 'team', title: team.id === mainTeam()?.id ? 'General' : team.name,
